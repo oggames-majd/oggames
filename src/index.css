@@ -1,0 +1,145 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Barlow Condensed", sans-serif;
+  --font-sans: "Outfit", system-ui, -apple-system, sans-serif;
+  --color-og-bg: #0e0a24;
+  --color-og-nav: #161135;
+  --color-og-card: #151133;
+  --color-og-card-hover: #1b1640;
+  --color-og-violet: #623be6;
+  --color-og-violet-bright: #7550ff;
+  --color-og-border: #4e36bd;
+  --color-og-divider: #2e2463;
+  --color-og-gold: #f5a623;
+  --color-og-teal: #28c79c;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-og-bg);
+    color: #f4f2ff;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--color-og-bg);
+    background-image:
+      radial-gradient(ellipse 80% 45% at 50% 0%, rgba(92, 52, 224, 0.14), transparent 65%),
+      radial-gradient(ellipse 50% 35% at 100% 35%, rgba(65, 35, 165, 0.08), transparent 60%);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  button,
+  a {
+    cursor: pointer;
+  }
+}
+
+/* Exact seamless top-nav angled wings mirroring reference close-up:
+   Bottom purple extends inward toward center, top slants outward */
+.nav-brand-wing-bg {
+  clip-path: polygon(0 0, calc(100% - 24px) 0, 100% 100%, 0 100%);
+}
+
+.nav-right-wing-bg {
+  clip-path: polygon(24px 0, 100% 0, 100% 100%, 0 100%);
+}
+
+/* Subtle shine sweep across product cards on hover/touch */
+.card-shine {
+  position: relative;
+  overflow: hidden;
+}
+
+.card-shine::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 20%,
+    rgba(166, 138, 255, 0.12) 48%,
+    rgba(255, 255, 255, 0.08) 52%,
+    transparent 80%
+  );
+  transform: translateX(-120%);
+  transition: transform 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+.card-shine:hover::after {
+  transform: translateX(120%);
+}
+
+/* Smooth reconstruct transition when switching games, categories, or spotlight */
+@keyframes ogReconstruct {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+    filter: blur(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+.animate-reconstruct {
+  animation: ogReconstruct 0.34s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes ogBarFill {
+  0% {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-bar-in {
+  animation: ogBarFill 0.32s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Subtle no-scrollbar utility for horizontal game strip */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Refined dark scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0e0a24;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #36277a;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #533cc2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-reconstruct,
+  .animate-bar-in,
+  .card-shine::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

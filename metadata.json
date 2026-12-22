@@ -1,0 +1,6 @@
+{
+  "name": "OGGAMES",
+  "description": "Gaming marketplace for game accounts, in-game items, top-ups, game coins, and gift cards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
