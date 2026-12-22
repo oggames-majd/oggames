@@ -109,3 +109,52 @@ export interface PersistedStoreState {
   favoriteIds: string[];
   reviewSchedule: ReviewScheduleSettings;
 }
+
+export type OrderStatus =
+  | 'pending'
+  | 'paid'
+  | 'processing'
+  | 'delivered'
+  | 'cancelled'
+  | 'refunded';
+
+export interface OrderItemRecord {
+  id: string;
+  orderId: string;
+  productId: string | null;
+  titleSnapshot: string;
+  categorySnapshot: Exclude<CategoryKey, 'home'>;
+  gameSnapshot: string;
+  unitPrice: number;
+  quantity: number;
+  lineTotal: number;
+}
+
+export interface MarketplaceOrder {
+  id: string;
+  orderNumber: string;
+  userId: string;
+  status: OrderStatus;
+  paymentStatus: string;
+  currency: string;
+  totalAmount: number;
+  notes: string;
+  createdAt: string;
+  items: OrderItemRecord[];
+}
+
+export interface AccountCredentialsRecord {
+  productId: string;
+  loginIdentifier: string;
+  secretPassword: string;
+  recoveryInfo: string;
+  extraNotes: string;
+}
+
+export const SITE_URL = 'https://oggames.shop';
+
+export const ADMIN_EMAILS = [
+  'soueupa008@gmail.com',
+  'colorfulcreations086@gmail.com',
+] as const;
+

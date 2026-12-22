@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { SITE_URL } from '../types/marketplace';
 
 function normalizeSupabaseUrl(raw: string): string {
   return raw
@@ -18,6 +19,24 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
       auth: {
         persistSession: true,
         autoRefreshToken: true,
+        detectSessionInUrl: true,
+        flowType: 'pkce',
       },
     })
   : null;
+
+/**
+ * Returns the OAuth & email-confirmation redirect URL.
+ * Uses https://oggames.shop in production and current origin in local/preview environments.
+ */
+export function getAuthRedirectUrl(): string {
+  if (typeof window === 'undefined') return SITE_URL;
+  const host = window.location.hostname.toLowerCase();
+  if (host === 'oggames.shop' || host === 'www.oggames.shop') {
+    return SITE_URL;
+  }
+  if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app')) {
+    return window.location.origin;
+  }
+  return SITE_URL;
+}

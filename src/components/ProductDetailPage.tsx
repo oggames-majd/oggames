@@ -1,26 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  AlertCircle,
   ArrowLeft,
   BadgeCheck,
-  CheckCircle2,
   Clock,
-  ExternalLink,
   Heart,
-  Loader2,
-  RefreshCw,
   Send,
   ShieldCheck,
   ShoppingBag,
   Star,
   Zap,
 } from 'lucide-react';
-import {
-  createRailbedCheckout,
-  verifyRailbedPayment,
-  type RailbedCheckoutSession,
-  type RailbedPaymentVerification,
-} from '../lib/checkoutService';
 import type { FeatureBarTone, MarketplaceProduct, ProductReview } from '../types/marketplace';
 
 interface ProductDetailPageProps {
@@ -29,8 +18,6 @@ interface ProductDetailPageProps {
   onBack: () => void;
   onToggleFavorite: (id: string) => void;
   onAddReview: (productId: string, review: Omit<ProductReview, 'id' | 'createdAt'>) => void;
-  onPaymentConfirmed: (product: MarketplaceProduct, paymentId: string) => void;
-  initialPaymentId?: string | null;
   currentUserName: string;
   currentUserAvatar: string | null;
 }
@@ -48,58 +35,15 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   onBack,
   onToggleFavorite,
   onAddReview,
-  onPaymentConfirmed,
-  initialPaymentId = null,
   currentUserName,
   currentUserAvatar,
 }) => {
   const [comment, setComment] = useState('');
   const [rating, setRating] = useState(5);
-  const [quantity, setQuantity] = useState(1);
-  const [buyerEmail, setBuyerEmail] = useState('');
-  const [checkoutLoading, setCheckoutLoading] = useState(false);
-  const [verifying, setVerifying] = useState(false);
-  const [checkoutError, setCheckoutError] = useState<string | null>(null);
-  const [checkoutSession, setCheckoutSession] = useState<RailbedCheckoutSession | null>(null);
-  const [paymentStatus, setPaymentStatus] = useState<RailbedPaymentVerification | null>(null);
 
-  // Strict rule: unique Accounts NEVER display ratings or comments, and quantity is always 1
+  // Strict rule: unique Accounts NEVER display ratings or comments
   const isAccount = product.category === 'accounts';
   const showReviews = !isAccount && product.showRating;
-  const effectiveQty = isAccount ? 1 : quantity;
-  const displayTotal = Number((product.price * effectiveQty).toFixed(2));
-
-  useEffect(() => {
-    setQuantity(1);
-    setCheckoutError(null);
-    setCheckoutSession(null);
-    setPaymentStatus(null);
-  }, [product.id]);
-
-  const handleVerifyPayment = async (paymentId: string) => {
-    setVerifying(true);
-    setCheckoutError(null);
-    try {
-      const result = await verifyRailbedPayment(paymentId);
-      setPaymentStatus(result);
-      if (result.paid) {
-        onPaymentConfirmed(product, result.id);
-      }
-    } catch (err) {
-      setCheckoutError(
-        err instanceof Error ? err.message : 'Não foi possível verificar o pagamento.'
-      );
-    } finally {
-      setVerifying(false);
-    }
-  };
-
-  // When returning from Railbed success_url (?payment=pay_...), verify authoritatively via server
-  useEffect(() => {
-    if (!initialPaymentId) return;
-    void handleVerifyPayment(initialPaymentId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialPaymentId, product.id]);
 
   const handleSubmitReview = (e: React.FormEvent) => {
     e.preventDefault();
@@ -120,29 +64,6 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
     });
     setComment('');
   };
-
-  const handleBuyNow = async () => {
-    setCheckoutLoading(true);
-    setCheckoutError(null);
-    setPaymentStatus(null);
-    try {
-      const session = await createRailbedCheckout({
-        productId: product.id,
-        quantity: effectiveQty,
-        customerEmail: buyerEmail.trim() || undefined,
-      });
-      setCheckoutSession(session);
-    } catch (err) {
-      setCheckoutError(
-        err instanceof Error ? err.message : 'Erro ao iniciar checkout com a Railbed.'
-      );
-    } finally {
-      setCheckoutLoading(false);
-    }
-  };
-
-  const activePaymentId = paymentStatus?.id || checkoutSession?.paymentId || initialPaymentId;
-  const isPaid = Boolean(paymentStatus?.paid);
 
   return (
     <div className="w-full max-w-[1040px] mx-auto px-3.5 sm:px-5 lg:px-6 pt-5 pb-28 sm:pb-12 animate-reconstruct">
@@ -428,163 +349,26 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
             </div>
           </section>
 
-          {/* Prominent Bottom Purchase Action Bar inside Sales Page (Railbed Checkout) */}
-          <div className="mt-5 pt-5 border-t border-[#3b2c82] space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-3 items-end">
-              <div>
-                <label
-                  htmlFor="og-checkout-email"
-                  className="block text-[11.5px] font-medium text-[#b9b1e3] mb-1"
-                >
-                  Email para recibo (opcional)
-                </label>
-                <input
-                  id="og-checkout-email"
-                  type="email"
-                  value={buyerEmail}
-                  onChange={(e) => setBuyerEmail(e.target.value)}
-                  placeholder="seuemail@exemplo.com"
-                  className="w-full h-10 px-3.5 rounded-[10px] bg-[#100c29] border border-[#423292] focus:border-[#f5a623] text-[13px] text-white placeholder-[#7f76b3] outline-none"
-                />
-              </div>
-
-              {!isAccount && (
-                <div className="flex items-center gap-2">
-                  <label
-                    htmlFor="og-checkout-qty"
-                    className="text-[12px] font-medium text-[#b9b1e3] whitespace-nowrap"
-                  >
-                    Qtd.
-                  </label>
-                  <select
-                    id="og-checkout-qty"
-                    value={quantity}
-                    onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
-                    className="h-10 px-3 rounded-[10px] bg-[#100c29] border border-[#423292] focus:border-[#f5a623] text-[13px] text-white outline-none tabular-nums"
-                  >
-                    {[1, 2, 3, 4, 5, 10].map((q) => (
-                      <option key={q} value={q}>
-                        {q}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-            </div>
-
-            {checkoutError && (
-              <div className="flex items-start gap-2.5 p-3 rounded-[10px] bg-red-500/12 border border-red-400/50 text-[12.5px] text-red-100">
-                <AlertCircle className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
-                <p>{checkoutError}</p>
-              </div>
-            )}
-
-            {checkoutSession && !isPaid && (
-              <div className="p-4 rounded-[12px] bg-[#1e1747] border border-[#6c44f5] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-[13px] font-bold text-white flex items-center gap-2">
-                    <span>Sessão de checkout Railbed criada</span>
-                    {!checkoutSession.livemode && (
-                      <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded bg-[#f5a623]/20 text-[#f5a623]">
-                        Teste
-                      </span>
-                    )}
-                  </p>
-                  <p className="text-[11.5px] text-[#b4addb] mt-0.5 truncate">
-                    Ref.: {checkoutSession.paymentId} · {checkoutSession.amount} {checkoutSession.currency}
-                  </p>
-                  {paymentStatus && (
-                    <p className="text-[11.5px] text-[#f5a623] mt-1 font-medium">
-                      Estado verificado: {paymentStatus.status === 'held'
-                        ? 'em revisão manual'
-                        : paymentStatus.status === 'open' || paymentStatus.status === 'pending'
-                          ? 'aguardando pagamento'
-                          : paymentStatus.status}
-                    </p>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <a
-                    href={checkoutSession.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="h-10 px-4 rounded-full bg-gradient-to-r from-[#f5a623] to-[#f8b93a] hover:brightness-105 text-[#140f30] text-[13px] font-bold inline-flex items-center gap-1.5 transition-all"
-                  >
-                    <span>Abrir Checkout</span>
-                    <ExternalLink className="w-4 h-4" />
-                  </a>
-                  <button
-                    type="button"
-                    disabled={verifying}
-                    onClick={() => void handleVerifyPayment(checkoutSession.paymentId)}
-                    className="h-10 px-4 rounded-full bg-[#2b2163] hover:bg-[#3a2d85] border border-[#623be6] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors"
-                  >
-                    {verifying ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="w-3.5 h-3.5" />
-                    )}
-                    <span>Verificar</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {isPaid && activePaymentId && (
-              <div className="p-4 rounded-[12px] bg-[#28c79c]/15 border border-[#28c79c] flex items-center gap-3">
-                <CheckCircle2 className="w-5 h-5 text-[#28c79c] shrink-0" />
-                <div className="min-w-0">
-                  <p className="text-[13.5px] font-bold text-white">
-                    Pagamento confirmado pela Railbed
-                  </p>
-                  <p className="text-[12px] text-[#b9f3e3] truncate">
-                    ID: {activePaymentId} · Pedido verificado com segurança no servidor.
-                  </p>
-                </div>
-              </div>
-            )}
-
+          {/* Bottom Purchase Action Bar — checkout disabled per current phase */}
+          <div className="mt-5 pt-5 border-t border-[#3b2c82]">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <p className="text-[12px] text-[#b4addb]">
-                  {isPaid
-                    ? 'Pagamento confirmado! A sua encomenda está pronta para entrega.'
-                    : `Checkout seguro via Railbed · Resposta média: ${product.responseTime}`}
+                  Checkout online disponível em breve · Resposta média: {product.responseTime}
                 </p>
-                <p className="text-[20px] font-extrabold text-white tabular-nums mt-0.5">
-                  Total: {displayTotal} {product.currency}
+                <p className="text-[22px] font-extrabold text-white tabular-nums mt-0.5">
+                  {product.price} {product.currency}
                 </p>
               </div>
 
               <button
                 type="button"
-                disabled={checkoutLoading || verifying}
-                onClick={() => void handleBuyNow()}
-                className={`h-12 px-8 rounded-full text-[15px] font-bold flex items-center justify-center gap-2 transition-all shadow-lg shrink-0 disabled:opacity-65 ${
-                  isPaid
-                    ? 'bg-[#28c79c] text-[#0b1f1a]'
-                    : 'bg-gradient-to-r from-[#f5a623] to-[#f8b93a] hover:brightness-105 text-[#140f30] shadow-[0_6px_22px_rgba(245,166,35,0.35)]'
-                }`}
+                disabled
+                aria-disabled="true"
+                className="h-12 px-8 rounded-full text-[15px] font-bold flex items-center justify-center gap-2 shrink-0 bg-[#2b2163] border border-[#5a42cc]/70 text-[#e6e0ff]/85 cursor-not-allowed shadow-lg"
               >
-                {checkoutLoading ? (
-                  <>
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                    <span>A iniciar checkout...</span>
-                  </>
-                ) : isPaid ? (
-                  <>
-                    <CheckCircle2 className="w-5 h-5" />
-                    <span>Pagamento Confirmado</span>
-                  </>
-                ) : (
-                  <>
-                    <ShoppingBag className="w-5 h-5" />
-                    <span>
-                      Buy Now — {displayTotal} {product.currency}
-                    </span>
-                  </>
-                )}
+                <ShoppingBag className="w-5 h-5 text-[#f5a623]" />
+                <span>Pagamentos em breve</span>
               </button>
             </div>
           </div>

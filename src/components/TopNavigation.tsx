@@ -3,6 +3,8 @@ import {
   Bell,
   ChevronDown,
   Globe,
+  LogIn,
+  LogOut,
   Mail,
   Menu,
   Shield,
@@ -17,8 +19,13 @@ interface TopNavigationProps {
   language: 'EN' | 'PT' | 'ES';
   onChangeLanguage: (lang: 'EN' | 'PT' | 'ES') => void;
   userProfile: DemoUserProfile;
+  isAuthenticated: boolean;
+  isAdmin: boolean;
+  userEmail?: string | null;
+  onOpenAuth: () => void;
   onOpenProfile: () => void;
   onOpenAdmin: () => void;
+  onSignOut: () => void;
   isAdminOpen: boolean;
   brand: BrandSettings;
   availableGamesByCategory: Record<Exclude<CategoryKey, 'home'>, string[]>;
@@ -30,8 +37,13 @@ export const TopNavigation: React.FC<TopNavigationProps> = ({
   language,
   onChangeLanguage,
   userProfile,
+  isAuthenticated,
+  isAdmin,
+  userEmail,
+  onOpenAuth,
   onOpenProfile,
   onOpenAdmin,
+  onSignOut,
   isAdminOpen,
   brand,
   availableGamesByCategory,
@@ -329,73 +341,103 @@ export const TopNavigation: React.FC<TopNavigationProps> = ({
               )}
             </div>
 
-            {/* User Avatar & Dropdown (Profile + ADM Panel) */}
+            {/* User Auth Trigger / Authenticated Dropdown */}
             <div className="relative shrink-0">
-              <button
-                type="button"
-                onClick={() => toggleMenu('user')}
-                className={`flex items-center gap-2 rounded-full border pl-1 pr-2.5 py-1 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f5a623] ${
-                  isAdminOpen
-                    ? 'bg-[#f5a623]/20 border-[#f5a623] text-white'
-                    : 'bg-[#1a133d]/85 hover:bg-[#22194f] border-white/30 text-white'
-                }`}
-              >
-                <div className="w-6 h-6 rounded-full bg-[#6d45f2] border border-[#f5a623]/80 overflow-hidden flex items-center justify-center shrink-0">
-                  {userProfile.avatarUrl ? (
-                    <img
-                      src={userProfile.avatarUrl}
-                      alt={userProfile.name}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <span className="text-[10px] font-bold text-white leading-none">
-                      {userInitials}
-                    </span>
-                  )}
-                </div>
-                <span className="text-[12px] font-semibold text-white whitespace-nowrap max-w-[84px] truncate hidden sm:inline">
-                  {userProfile.name}
-                </span>
-                <ChevronDown
-                  className={`w-3.5 h-3.5 text-white/85 shrink-0 hidden sm:inline transition-transform duration-150 ${
-                    openDropdown === 'user' ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
-
-              {openDropdown === 'user' && (
-                <div className="absolute right-0 top-[calc(100%+10px)] w-52 rounded-[10px] bg-[#1a143d] border border-[#5239c4] shadow-[0_14px_34px_rgba(6,3,18,0.88)] p-1.5 z-50 animate-reconstruct">
-                  <div className="px-3 py-2 border-b border-[#2f2563] mb-1">
-                    <p className="text-[12.5px] font-semibold text-white truncate">
+              {!isAuthenticated ? (
+                <button
+                  type="button"
+                  onClick={onOpenAuth}
+                  className="flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#1a133d]/85 hover:bg-[#241b54] border border-[#f5a623]/75 text-white text-[12px] font-semibold transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f5a623]"
+                >
+                  <LogIn className="w-3.5 h-3.5 text-[#f5a623]" />
+                  <span>Entrar</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => toggleMenu('user')}
+                    className={`flex items-center gap-2 rounded-full border pl-1 pr-2.5 py-1 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f5a623] ${
+                      isAdminOpen
+                        ? 'bg-[#f5a623]/20 border-[#f5a623] text-white'
+                        : 'bg-[#1a133d]/85 hover:bg-[#22194f] border-white/30 text-white'
+                    }`}
+                  >
+                    <div className="w-6 h-6 rounded-full bg-[#6d45f2] border border-[#f5a623]/80 overflow-hidden flex items-center justify-center shrink-0">
+                      {userProfile.avatarUrl ? (
+                        <img
+                          src={userProfile.avatarUrl}
+                          alt={userProfile.name}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <span className="text-[10px] font-bold text-white leading-none">
+                          {userInitials || 'U'}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[12px] font-semibold text-white whitespace-nowrap max-w-[92px] truncate hidden sm:inline">
                       {userProfile.name}
-                    </p>
-                    <p className="text-[11px] text-[#f5a623] font-semibold tabular-nums">
-                      Level {userProfile.level} · {userProfile.purchases + userProfile.topups} Orders
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenDropdown(null);
-                      onOpenProfile();
-                    }}
-                    className="w-full text-left px-3 py-2 rounded-[7px] text-[12.5px] text-[#e6e0ff] hover:bg-[#2b2163] transition-colors"
-                  >
-                    My Profile & Level
+                    </span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 text-white/85 shrink-0 hidden sm:inline transition-transform duration-150 ${
+                        openDropdown === 'user' ? 'rotate-180' : ''
+                      }`}
+                    />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenDropdown(null);
-                      onOpenAdmin();
-                    }}
-                    className="w-full text-left px-3 py-2 rounded-[7px] text-[12.5px] font-semibold text-[#f5a623] hover:bg-[#f5a623]/15 transition-colors flex items-center gap-2"
-                  >
-                    <Shield className="w-3.5 h-3.5" />
-                    <span>{isAdminOpen ? 'Exit ADM Studio' : 'Open ADM Studio'}</span>
-                  </button>
-                </div>
+
+                  {openDropdown === 'user' && (
+                    <div className="absolute right-0 top-[calc(100%+10px)] w-56 rounded-[10px] bg-[#1a143d] border border-[#5239c4] shadow-[0_14px_34px_rgba(6,3,18,0.88)] p-1.5 z-50 animate-reconstruct">
+                      <div className="px-3 py-2 border-b border-[#2f2563] mb-1">
+                        <p className="text-[12.5px] font-semibold text-white truncate">
+                          {userProfile.name}
+                        </p>
+                        {userEmail && (
+                          <p className="text-[11px] text-[#9b93cc] truncate">{userEmail}</p>
+                        )}
+                        <p className="text-[11px] text-[#f5a623] font-semibold tabular-nums mt-0.5">
+                          Nível {userProfile.level} · {userProfile.purchases + userProfile.topups} Pedidos
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenDropdown(null);
+                          onOpenProfile();
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-[7px] text-[12.5px] text-[#e6e0ff] hover:bg-[#2b2163] transition-colors"
+                      >
+                        Meu Perfil e Pedidos
+                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenDropdown(null);
+                            onOpenAdmin();
+                          }}
+                          className="w-full text-left px-3 py-2 rounded-[7px] text-[12.5px] font-semibold text-[#f5a623] hover:bg-[#f5a623]/15 transition-colors flex items-center gap-2"
+                        >
+                          <Shield className="w-3.5 h-3.5" />
+                          <span>{isAdminOpen ? 'Sair do ADM Studio' : 'Abrir ADM Studio'}</span>
+                        </button>
+                      )}
+                      <div className="my-1 border-t border-[#2f2563]" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenDropdown(null);
+                          onSignOut();
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-[7px] text-[12.5px] text-red-200 hover:bg-red-500/15 transition-colors flex items-center gap-2"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Terminar sessão</span>
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
@@ -437,17 +479,56 @@ export const TopNavigation: React.FC<TopNavigationProps> = ({
                 </button>
               );
             })}
-            <button
-              type="button"
-              onClick={() => {
-                onOpenAdmin();
-                setMobileMenuOpen(false);
-              }}
-              className="text-left px-3 py-2.5 rounded-lg text-[13.5px] font-semibold text-[#f5a623] bg-[#f5a623]/10 hover:bg-[#f5a623]/20 transition-colors flex items-center gap-2 mt-1"
-            >
-              <Shield className="w-4 h-4" />
-              <span>{isAdminOpen ? 'Back to Store' : 'Open ADM Studio'}</span>
-            </button>
+            {!isAuthenticated ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenAuth();
+                  setMobileMenuOpen(false);
+                }}
+                className="text-left px-3 py-2.5 rounded-lg text-[13.5px] font-semibold text-[#f5a623] bg-[#f5a623]/10 hover:bg-[#f5a623]/20 transition-colors flex items-center gap-2 mt-1"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>Entrar / Criar conta</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenProfile();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="text-left px-3 py-2.5 rounded-lg text-[13.5px] font-medium text-[#e2dcff] hover:bg-[#231b54] transition-colors mt-1"
+                >
+                  Meu Perfil e Pedidos
+                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenAdmin();
+                      setMobileMenuOpen(false);
+                    }}
+                    className="text-left px-3 py-2.5 rounded-lg text-[13.5px] font-semibold text-[#f5a623] bg-[#f5a623]/10 hover:bg-[#f5a623]/20 transition-colors flex items-center gap-2"
+                  >
+                    <Shield className="w-4 h-4" />
+                    <span>{isAdminOpen ? 'Voltar à Loja' : 'Abrir ADM Studio'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSignOut();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="text-left px-3 py-2.5 rounded-lg text-[13.5px] font-medium text-red-200 hover:bg-red-500/15 transition-colors flex items-center gap-2"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Terminar sessão</span>
+                </button>
+              </>
+            )}
           </div>
           <div className="mt-3 pt-3 border-t border-[#2f2563] flex items-center justify-between">
             <span className="text-[12px] text-[#9b93cc]">Language</span>

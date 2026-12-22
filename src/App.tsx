@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { TopNavigation } from './components/TopNavigation';
 import { HeroBanner } from './components/HeroBanner';
 import { FeaturedProductsHeader } from './components/FeaturedProductsHeader';
@@ -10,6 +10,7 @@ import { ProductDetailPage } from './components/ProductDetailPage';
 import { ProfileModal } from './components/ProfileModal';
 import { CategoryStrip } from './components/CategoryStrip';
 import { AdminPanel } from './components/AdminPanel';
+import { AuthModal } from './components/AuthModal';
 import {
   INITIAL_BANNER_SLIDES,
   INITIAL_BRAND_SETTINGS,
@@ -22,8 +23,9 @@ import {
   STORAGE_KEY,
   generateRandomReview,
 } from './data/demoData';
-import { isSupabaseConfigured } from './lib/supabaseClient';
+import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
 import {
+  checkIsAdmin,
   dbAddGame,
   dbDeleteBanner,
   dbDeleteProduct,
@@ -34,14 +36,26 @@ import {
   dbToggleRandomReviews,
   dbUpdateBrand,
   dbUpsertProduct,
+  fetchAccountCredentialsAdmin,
+  fetchAllOrdersAdmin,
+  fetchMyOrders,
+  fetchMyProfile,
   fetchSupabaseStoreData,
+  updateMyProfile,
+  updateOrderStatusAdmin,
+  uploadStoreImage,
+  upsertAccountCredentialsAdmin,
+  type StorageBucketName,
 } from './lib/supabaseService';
 import type {
+  AccountCredentialsRecord,
   BannerSlide,
   BrandSettings,
   CategoryKey,
   DemoUserProfile,
+  MarketplaceOrder,
   MarketplaceProduct,
+  OrderStatus,
   PersistedStoreState,
   ProductReview,
   ReviewScheduleSettings,
@@ -111,9 +125,7 @@ function loadInitialState(): PersistedStoreState {
         brand: parsed.brand
           ? { ...INITIAL_BRAND_SETTINGS, ...parsed.brand }
           : INITIAL_BRAND_SETTINGS,
-        userProfile: parsed.userProfile
-          ? { ...INITIAL_USER_PROFILE, ...parsed.userProfile }
-          : INITIAL_USER_PROFILE,
+        userProfile: INITIAL_USER_PROFILE,
         communityReviews: Array.isArray(parsed.communityReviews)
           ? parsed.communityReviews
           : INITIAL_COMMUNITY_REVIEWS,
@@ -154,7 +166,16 @@ export default function App() {
   const [banners, setBanners] = useState<BannerSlide[]>(initial.banners);
   const [games, setGames] = useState<string[]>(initial.games);
   const [brand, setBrand] = useState<BrandSettings>(initial.brand);
-  const [userProfile, setUserProfile] = useState<DemoUserProfile>(initial.userProfile);
+  const [userProfile, setUserProfile] = useState<DemoUserProfile>({
+    ...INITIAL_USER_PROFILE,
+    name: 'Visitante',
+    level: 1,
+    xpCurrent: 0,
+    xpNext: 300,
+    purchases: 0,
+    topups: 0,
+    avatarUrl: null,
+  });
   const [communityReviews, setCommunityReviews] = useState(initial.communityReviews);
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(
     () => new Set(initial.favoriteIds)
@@ -163,24 +184,128 @@ export default function App() {
     initial.reviewSchedule
   );
 
+  // Supabase Auth state
+  const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [authUserEmail, setAuthUserEmail] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+
+  // Orders state (client owns myOrders; admin sees allOrders)
+  const [myOrders, setMyOrders] = useState<MarketplaceOrder[]>([]);
+  const [adminOrders, setAdminOrders] = useState<MarketplaceOrder[]>([]);
+  const [adminOrdersLoading, setAdminOrdersLoading] = useState(false);
+
   // Clicking any listing opens its dedicated sales page (never mutates spotlight!)
   const [detailProductId, setDetailProductId] = useState<string | null>(null);
-  const [pendingPaymentId, setPendingPaymentId] = useState<string | null>(null);
-  const [confirmedPaymentIds, setConfirmedPaymentIds] = useState<Set<string>>(() => new Set());
   const [profileOpen, setProfileOpen] = useState(false);
 
-  // Detect return from Railbed hosted checkout (?payment=pay_...&product=...)
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const payment = params.get('payment')?.trim() || '';
-    const product = params.get('product')?.trim() || '';
-    if (payment && /^pay_[a-zA-Z0-9_-]{6,80}$/.test(payment)) {
-      setPendingPaymentId(payment);
-      if (product) setDetailProductId(product);
+  const isAuthenticated = Boolean(authUserId);
+
+  const refreshAdminOrders = useCallback(async () => {
+    if (!isSupabaseConfigured) return;
+    setAdminOrdersLoading(true);
+    try {
+      const res = await fetchAllOrdersAdmin();
+      if (!res.error) setAdminOrders(res.orders);
+    } finally {
+      setAdminOrdersLoading(false);
     }
   }, []);
 
-  // Persist changes locally so ADM edits survive page refresh
+  const syncUserSession = useCallback(
+    async (userId: string | null, email: string | null, fallbackName?: string | null) => {
+      if (!userId) {
+        setAuthUserId(null);
+        setAuthUserEmail(null);
+        setIsAdmin(false);
+        setIsAdminOpen(false);
+        setMyOrders([]);
+        setAdminOrders([]);
+        setUserProfile({
+          name: 'Visitante',
+          level: 1,
+          xpCurrent: 0,
+          xpNext: 300,
+          purchases: 0,
+          topups: 0,
+          avatarUrl: null,
+        });
+        return;
+      }
+
+      setAuthUserId(userId);
+      setAuthUserEmail(email);
+
+      const [adminFlag, fetchedProfile, fetchedOrders] = await Promise.all([
+        checkIsAdmin(),
+        fetchMyProfile(userId),
+        fetchMyOrders(userId),
+      ]);
+
+      setIsAdmin(adminFlag);
+      if (!adminFlag) {
+        setIsAdminOpen(false);
+        setAdminOrders([]);
+      }
+
+      setMyOrders(fetchedOrders);
+      if (fetchedProfile) {
+        setUserProfile(fetchedProfile);
+      } else {
+        setUserProfile({
+          name: fallbackName || (email ? email.split('@')[0] : 'Player'),
+          level: 1,
+          xpCurrent: 0,
+          xpNext: 300,
+          purchases: 0,
+          topups: 0,
+          avatarUrl: null,
+        });
+      }
+
+      if (adminFlag) {
+        void refreshAdminOrders();
+      }
+    },
+    [refreshAdminOrders]
+  );
+
+  // Listen to Supabase Auth session & OAuth redirects
+  useEffect(() => {
+    if (!supabase || !isSupabaseConfigured) return;
+    let mounted = true;
+
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!mounted) return;
+      const u = session?.user;
+      const metaName =
+        (u?.user_metadata?.display_name as string | undefined) ||
+        (u?.user_metadata?.full_name as string | undefined) ||
+        (u?.user_metadata?.name as string | undefined) ||
+        null;
+      void syncUserSession(u?.id ?? null, u?.email ?? null, metaName);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!mounted) return;
+      const u = session?.user;
+      const metaName =
+        (u?.user_metadata?.display_name as string | undefined) ||
+        (u?.user_metadata?.full_name as string | undefined) ||
+        (u?.user_metadata?.name as string | undefined) ||
+        null;
+      void syncUserSession(u?.id ?? null, u?.email ?? null, metaName);
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, [syncUserSession]);
+
+  // Persist lightweight UI cache (catalog preview, favorites, review scheduler)
   useEffect(() => {
     try {
       const payload: PersistedStoreState = {
@@ -188,7 +313,7 @@ export default function App() {
         banners,
         games,
         brand,
-        userProfile,
+        userProfile: INITIAL_USER_PROFILE,
         communityReviews,
         favoriteIds: Array.from(favoriteIds),
         reviewSchedule,
@@ -197,18 +322,9 @@ export default function App() {
     } catch {
       // ignore quota errors
     }
-  }, [
-    products,
-    banners,
-    games,
-    brand,
-    userProfile,
-    communityReviews,
-    favoriteIds,
-    reviewSchedule,
-  ]);
+  }, [products, banners, games, brand, communityReviews, favoriteIds, reviewSchedule]);
 
-  // Hydrate live catalog from the user's Supabase project when env vars are present
+  // Hydrate live public catalog from Supabase
   useEffect(() => {
     if (!isSupabaseConfigured) return;
     let active = true;
@@ -227,6 +343,7 @@ export default function App() {
 
   // Review generator strictly respects per-product allowRandomReviews AND skips Accounts
   const triggerGeneratedReview = (targetId: string) => {
+    if (!isAdmin) return;
     const eligible = products.filter(
       (p) => p.category !== 'accounts' && p.allowRandomReviews
     );
@@ -248,9 +365,9 @@ export default function App() {
     void dbInsertReview(newRev, chosen.id);
   };
 
-  // Automatic scheduled review generator inside ADM
+  // Automatic scheduled review generator inside ADM (only active when signed in as admin)
   useEffect(() => {
-    if (!reviewSchedule.enabled) return;
+    if (!reviewSchedule.enabled || !isAdmin) return;
     const intervalMs = reviewSchedule.intervalMinutes * 60 * 1000;
     const timer = window.setInterval(() => {
       triggerGeneratedReview(reviewSchedule.targetProductId);
@@ -262,6 +379,7 @@ export default function App() {
     reviewSchedule.intervalMinutes,
     reviewSchedule.targetProductId,
     products,
+    isAdmin,
   ]);
 
   const handleSelectCategory = (cat: CategoryKey, game?: string) => {
@@ -302,8 +420,12 @@ export default function App() {
     return ['All Games', ...Array.from(new Set(base))];
   }, [activeCategory, games, availableGamesByCategory]);
 
+  const eligibleReviewProducts = useMemo(
+    () => products.filter((p) => p.category !== 'accounts'),
+    [products]
+  );
+
   // STRICTLY admin-configured spotlight for current view (Home, Category, or Game).
-  // Clicking a card NEVER changes this panel!
   const activeSpotlightProduct = useMemo(() => {
     if (selectedGame !== 'All Games') {
       const gameBest =
@@ -378,12 +500,16 @@ export default function App() {
     productId: string,
     review: Omit<ProductReview, 'id' | 'createdAt'>
   ) => {
+    if (!isAuthenticated) {
+      setAuthModalOpen(true);
+      return;
+    }
     const target = products.find((p) => p.id === productId);
     if (!target || target.category === 'accounts') return;
     const created: ProductReview = {
       ...review,
       id: `rev-${Date.now()}`,
-      createdAt: 'Just now',
+      createdAt: 'Agora mesmo',
     };
     setProducts((prev) =>
       prev.map((p) =>
@@ -395,53 +521,68 @@ export default function App() {
     void dbInsertReview(fullReview, productId);
   };
 
-  const handleToggleProductRandomReviews = (productId: string) => {
+  const handleToggleProductRandomReviews = async (
+    productId: string
+  ): Promise<{ error: string | null }> => {
     const target = products.find((p) => p.id === productId);
-    if (!target || target.category === 'accounts') return;
+    if (!target || target.category === 'accounts') return { error: null };
     const nextVal = !target.allowRandomReviews;
+    const res = await dbToggleRandomReviews(productId, nextVal);
+    if (res.error) return res;
     setProducts((prev) =>
       prev.map((p) =>
         p.id === productId ? { ...p, allowRandomReviews: nextVal } : p
       )
     );
-    void dbToggleRandomReviews(productId, nextVal);
+    return { error: null };
   };
 
-  const handlePaymentConfirmed = (product: MarketplaceProduct, paymentId: string) => {
-    if (confirmedPaymentIds.has(paymentId)) return;
-    setConfirmedPaymentIds((prev) => {
-      const next = new Set(prev);
-      next.add(paymentId);
-      return next;
-    });
-    setUserProfile((prev) => {
-      const gainXp = 120;
-      let nextXp = prev.xpCurrent + gainXp;
-      let nextLevel = prev.level;
-      let nextThreshold = prev.xpNext;
-      while (nextXp >= nextThreshold) {
-        nextXp -= nextThreshold;
-        nextLevel += 1;
-        nextThreshold = Math.round(nextThreshold * 1.15);
+  const handleSaveProduct = async (
+    saved: MarketplaceProduct,
+    credentials?: Omit<AccountCredentialsRecord, 'productId'>
+  ): Promise<{ error: string | null }> => {
+    const saveRes = await dbUpsertProduct(saved);
+    if (saveRes.error) return saveRes;
+
+    // Persist cleared spotlight flags on other listings in Supabase
+    const clearedSpotlights: MarketplaceProduct[] = [];
+    for (const p of products) {
+      if (p.id === saved.id) continue;
+      let changed = false;
+      const updated = { ...p };
+      if (saved.isHomeSpotlight && p.isHomeSpotlight) {
+        updated.isHomeSpotlight = false;
+        changed = true;
       }
-      return {
-        ...prev,
-        level: nextLevel,
-        xpCurrent: nextXp,
-        xpNext: nextThreshold,
-        purchases: product.category === 'topups' ? prev.purchases : prev.purchases + 1,
-        topups: product.category === 'topups' ? prev.topups + 1 : prev.topups,
-      };
-    });
-  };
+      if (
+        saved.isGameSpotlight &&
+        p.isGameSpotlight &&
+        p.category === saved.category &&
+        p.game.toUpperCase() === saved.game.toUpperCase()
+      ) {
+        updated.isGameSpotlight = false;
+        changed = true;
+      }
+      if (changed) clearedSpotlights.push(updated);
+    }
 
-  const handleSaveProduct = (saved: MarketplaceProduct) => {
+    if (clearedSpotlights.length > 0) {
+      await Promise.all(clearedSpotlights.map((item) => dbUpsertProduct(item)));
+    }
+
+    if (saved.category === 'accounts' && credentials) {
+      const credRes = await upsertAccountCredentialsAdmin({
+        productId: saved.id,
+        ...credentials,
+      });
+      if (credRes.error) return credRes;
+    }
+
     setProducts((prev) => {
       let next = prev.map((p) => {
         if (saved.isHomeSpotlight && p.id !== saved.id) {
           return { ...p, isHomeSpotlight: false };
         }
-        // Keep a single Game Best spotlight per category + game pair
         if (
           saved.isGameSpotlight &&
           p.id !== saved.id &&
@@ -460,7 +601,62 @@ export default function App() {
       }
       return next;
     });
-    void dbUpsertProduct(saved);
+
+    return { error: null };
+  };
+
+  const handleSignOut = async () => {
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
+    setProfileOpen(false);
+    setIsAdminOpen(false);
+  };
+
+  const handleUpdateProfile = async (next: {
+    displayName?: string;
+    avatarUrl?: string | null;
+  }): Promise<{ error: string | null }> => {
+    if (!authUserId) return { error: 'Inicie sessão para editar o perfil.' };
+    const res = await updateMyProfile(authUserId, next);
+    if (res.error) return res;
+    setUserProfile((prev) => ({
+      ...prev,
+      name: next.displayName ?? prev.name,
+      avatarUrl: next.avatarUrl !== undefined ? next.avatarUrl : prev.avatarUrl,
+    }));
+    return { error: null };
+  };
+
+  const handleUploadAvatar = async (
+    file: File
+  ): Promise<{ url: string | null; error: string | null }> => {
+    if (!authUserId) return { url: null, error: 'Inicie sessão para enviar a foto.' };
+    return uploadStoreImage('avatars', file, authUserId);
+  };
+
+  const handleUploadAdminImage = async (
+    bucket: StorageBucketName,
+    file: File
+  ): Promise<{ url: string | null; error: string | null }> => {
+    if (!isAdmin) return { url: null, error: 'Acesso reservado a administradores.' };
+    return uploadStoreImage(bucket, file);
+  };
+
+  const handleUpdateOrderStatus = async (
+    orderId: string,
+    status: OrderStatus
+  ): Promise<{ error: string | null }> => {
+    if (!isAdmin) return { error: 'Acesso reservado a administradores.' };
+    const res = await updateOrderStatusAdmin(orderId, status);
+    if (res.error) return res;
+    setAdminOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? { ...o, status } : o))
+    );
+    setMyOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? { ...o, status } : o))
+    );
+    return { error: null };
   };
 
   const handleOpenProductPage = (product: MarketplaceProduct) => {
@@ -475,7 +671,6 @@ export default function App() {
     setBanners(INITIAL_BANNER_SLIDES);
     setGames(INITIAL_GAMES);
     setBrand(INITIAL_BRAND_SETTINGS);
-    setUserProfile(INITIAL_USER_PROFILE);
     setCommunityReviews(INITIAL_COMMUNITY_REVIEWS);
     setFavoriteIds(new Set());
     setReviewSchedule(INITIAL_REVIEW_SCHEDULE);
@@ -498,63 +693,95 @@ export default function App() {
         language={language}
         onChangeLanguage={setLanguage}
         userProfile={userProfile}
-        onOpenProfile={() => setProfileOpen(true)}
+        isAuthenticated={isAuthenticated}
+        isAdmin={isAdmin}
+        userEmail={authUserEmail}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenProfile={() => {
+          if (!isAuthenticated) {
+            setAuthModalOpen(true);
+            return;
+          }
+          setProfileOpen(true);
+        }}
         onOpenAdmin={() => {
+          if (!isAdmin) return;
           setDetailProductId(null);
           setIsAdminOpen((v) => !v);
+          void refreshAdminOrders();
         }}
-        isAdminOpen={isAdminOpen}
+        onSignOut={() => void handleSignOut()}
+        isAdminOpen={isAdminOpen && isAdmin}
         brand={brand}
         availableGamesByCategory={availableGamesByCategory}
       />
 
-      {isAdminOpen ? (
+      {isAdminOpen && isAdmin ? (
         <main className="flex-1">
           <AdminPanel
             products={products}
             banners={banners}
             games={games}
             brand={brand}
+            orders={adminOrders}
+            ordersLoading={adminOrdersLoading}
+            adminEmailActive={authUserEmail}
             communityReviews={communityReviews}
             reviewSchedule={reviewSchedule}
             onClose={() => setIsAdminOpen(false)}
             onSaveProduct={handleSaveProduct}
-            onDeleteProduct={(id) => {
+            onLoadAccountCredentials={fetchAccountCredentialsAdmin}
+            onDeleteProduct={async (id) => {
+              const res = await dbDeleteProduct(id);
+              if (res.error) return res;
               setProducts((prev) => prev.filter((p) => p.id !== id));
-              void dbDeleteProduct(id);
+              return { error: null };
             }}
-            onSaveBanner={(banner) => {
+            onSaveBanner={async (banner) => {
+              const res = await dbInsertBanner(banner, banners.length);
+              if (res.error) return res;
               setBanners((prev) => [...prev, banner]);
-              void dbInsertBanner(banner, banners.length);
+              return { error: null };
             }}
-            onDeleteBanner={(id) => {
+            onDeleteBanner={async (id) => {
+              const res = await dbDeleteBanner(id);
+              if (res.error) return res;
               setBanners((prev) => prev.filter((b) => b.id !== id));
-              void dbDeleteBanner(id);
+              return { error: null };
             }}
-            onUpdateBrand={(next) => {
-              setBrand((prev) => {
-                const updated = { ...prev, ...next };
-                void dbUpdateBrand(updated);
-                return updated;
-              });
+            onUpdateBrand={async (next) => {
+              const updated = { ...brand, ...next };
+              const res = await dbUpdateBrand(updated);
+              if (res.error) return res;
+              setBrand(updated);
+              return { error: null };
             }}
-            onAddGame={(g) => {
+            onAddGame={async (g) => {
+              const res = await dbAddGame(g);
+              if (res.error) return res;
               setGames((prev) => (prev.includes(g) ? prev : [...prev, g]));
-              void dbAddGame(g);
+              return { error: null };
             }}
-            onRemoveGame={(g) => {
+            onRemoveGame={async (g) => {
+              const res = await dbRemoveGame(g);
+              if (res.error) return res;
               setGames((prev) => prev.filter((item) => item !== g));
-              void dbRemoveGame(g);
+              return { error: null };
             }}
             onUpdateSchedule={(next) =>
               setReviewSchedule((prev) => ({ ...prev, ...next }))
             }
             onGenerateReviewNow={triggerGeneratedReview}
             onToggleProductRandomReviews={handleToggleProductRandomReviews}
-            onDeleteCommunityReview={(id) => {
+            onDeleteCommunityReview={async (id) => {
+              const res = await dbDeleteReview(id);
+              if (res.error) return res;
               setCommunityReviews((prev) => prev.filter((r) => r.id !== id));
-              void dbDeleteReview(id);
+              return { error: null };
             }}
+            onUploadImage={handleUploadAdminImage}
+            onRefreshOrders={refreshAdminOrders}
+            onUpdateOrderStatus={handleUpdateOrderStatus}
             onResetAll={handleResetAll}
           />
         </main>
@@ -563,14 +790,9 @@ export default function App() {
           <ProductDetailPage
             product={activeDetailProduct}
             isFavorited={favoriteIds.has(activeDetailProduct.id)}
-            onBack={() => {
-              setDetailProductId(null);
-              setPendingPaymentId(null);
-            }}
+            onBack={() => setDetailProductId(null)}
             onToggleFavorite={handleToggleFavorite}
             onAddReview={handleAddProductReview}
-            onPaymentConfirmed={handlePaymentConfirmed}
-            initialPaymentId={pendingPaymentId}
             currentUserName={userProfile.name}
             currentUserAvatar={userProfile.avatarUrl}
           />
@@ -585,8 +807,7 @@ export default function App() {
             }}
           />
 
-          {/* Mandatory Two-Column Split: ~65.5% Left Grid | ~34.5% Right Spotlight Panel.
-              On mobile/tablet (< lg), spotlight appears FIRST so featured product is always at the top when scrolling. */}
+          {/* Two-Column Split: ~65.5% Left Grid | ~34.5% Right Spotlight Panel */}
           <div className="mt-5 grid grid-cols-1 lg:grid-cols-[minmax(0,65.5%)_minmax(0,34.5%)] gap-4 lg:gap-5 items-start">
             {/* LEFT COLUMN */}
             <div className="min-w-0 flex flex-col gap-3.5 order-2 lg:order-1">
@@ -638,15 +859,9 @@ export default function App() {
               ) : (
                 <SellerReviewsList
                   reviews={communityReviews}
-                  games={games}
-                  onAddCommunityReview={(rev) => {
-                    const created = {
-                      ...rev,
-                      id: `crev-${Date.now()}`,
-                      createdAt: 'Just now',
-                    };
-                    setCommunityReviews((prev) => [created, ...prev]);
-                    void dbInsertReview(created, null);
+                  eligibleProducts={eligibleReviewProducts}
+                  onAddCommunityReview={(productId, rev) => {
+                    handleAddProductReview(productId, rev);
                   }}
                   currentUserName={userProfile.name}
                   currentUserAvatar={userProfile.avatarUrl}
@@ -654,7 +869,7 @@ export default function App() {
               )}
             </div>
 
-            {/* RIGHT COLUMN — Tall Vertical Featured Spotlight Panel (always first when stacked on mobile/tablet) */}
+            {/* RIGHT COLUMN — Tall Vertical Featured Spotlight Panel */}
             <div className="w-full min-w-0 order-1 lg:order-2 lg:sticky lg:top-[70px]">
               <FeaturedProductPanel
                 product={activeSpotlightProduct}
@@ -677,18 +892,32 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Editable profile modal with level progress & ADM Studio link */}
+      {/* Auth Modal (Email + Confirmation + Google OAuth) */}
+      <AuthModal
+        isOpen={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+      />
+
+      {/* Editable profile modal with Meus Pedidos, Storage Avatar Upload & Admin-only ADM link */}
       <ProfileModal
-        isOpen={profileOpen}
+        isOpen={profileOpen && isAuthenticated}
         profile={userProfile}
+        userEmail={authUserEmail}
+        isAdmin={isAdmin}
+        orders={myOrders}
         favoriteCount={favoriteIds.size}
         onClose={() => setProfileOpen(false)}
-        onUpdateProfile={(next) => setUserProfile((prev) => ({ ...prev, ...next }))}
+        onUpdateProfile={handleUpdateProfile}
+        onUploadAvatar={handleUploadAvatar}
         onOpenAdmin={() => {
+          if (!isAdmin) return;
           setDetailProductId(null);
           setIsAdminOpen(true);
+          void refreshAdminOrders();
         }}
+        onSignOut={() => void handleSignOut()}
       />
     </div>
   );
 }
+

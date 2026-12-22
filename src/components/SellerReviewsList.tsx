@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BadgeCheck, Send, Star } from 'lucide-react';
-import type { ProductReview } from '../types/marketplace';
+import type { MarketplaceProduct, ProductReview } from '../types/marketplace';
 
 interface CommunityReviewItem extends ProductReview {
   game: string;
@@ -9,40 +9,58 @@ interface CommunityReviewItem extends ProductReview {
 
 interface SellerReviewsListProps {
   reviews: CommunityReviewItem[];
-  games: string[];
-  onAddCommunityReview: (review: Omit<CommunityReviewItem, 'id' | 'createdAt'>) => void;
+  eligibleProducts: MarketplaceProduct[];
+  onAddCommunityReview: (
+    productId: string,
+    review: Omit<CommunityReviewItem, 'id' | 'createdAt'>
+  ) => void;
   currentUserName: string;
   currentUserAvatar: string | null;
 }
 
 export const SellerReviewsList: React.FC<SellerReviewsListProps> = ({
   reviews,
-  games,
+  eligibleProducts,
   onAddCommunityReview,
   currentUserName,
   currentUserAvatar,
 }) => {
   const [text, setText] = useState('');
   const [rating, setRating] = useState(5);
-  const [game, setGame] = useState(games[0] || 'FORTNITE');
+  const [selectedProductId, setSelectedProductId] = useState<string>(
+    eligibleProducts[0]?.id || ''
+  );
+
+  useEffect(() => {
+    if (!eligibleProducts.length) {
+      setSelectedProductId('');
+      return;
+    }
+    if (!eligibleProducts.some((p) => p.id === selectedProductId)) {
+      setSelectedProductId(eligibleProducts[0].id);
+    }
+  }, [eligibleProducts, selectedProductId]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = text.trim();
-    if (!cleaned) return;
+    const targetProduct =
+      eligibleProducts.find((p) => p.id === selectedProductId) || eligibleProducts[0];
+    if (!cleaned || !targetProduct) return;
+
     const initials = currentUserName
       .split(' ')
       .map((s) => s[0])
       .join('')
       .slice(0, 2)
       .toUpperCase();
-    onAddCommunityReview({
+    onAddCommunityReview(targetProduct.id, {
       author: currentUserName,
       avatarInitials: initials || 'PO',
       avatarUrl: currentUserAvatar,
       rating,
-      game,
-      itemTitle: 'Verified Marketplace Order',
+      game: targetProduct.game,
+      itemTitle: targetProduct.title,
       comment: cleaned,
     });
     setText('');
@@ -59,18 +77,23 @@ export const SellerReviewsList: React.FC<SellerReviewsListProps> = ({
           <p className="text-[12.5px] font-semibold text-white">
             Leave a Review <span className="text-[#f5a623]">»</span>
           </p>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <select
-              value={game}
-              onChange={(e) => setGame(e.target.value)}
-              aria-label="Select game"
-              className="h-7 px-2 rounded-[6px] bg-[#241b54] border border-[#4a36a3] text-[11.5px] text-white outline-none"
+              value={selectedProductId}
+              onChange={(e) => setSelectedProductId(e.target.value)}
+              aria-label="Selecionar produto"
+              disabled={!eligibleProducts.length}
+              className="h-7 max-w-[240px] px-2 rounded-[6px] bg-[#241b54] border border-[#4a36a3] text-[11.5px] text-white outline-none disabled:opacity-50"
             >
-              {games.map((g) => (
-                <option key={g} value={g}>
-                  {g}
-                </option>
-              ))}
+              {eligibleProducts.length ? (
+                eligibleProducts.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.game} — {p.title.slice(0, 32)}
+                  </option>
+                ))
+              ) : (
+                <option value="">Sem produtos elegíveis</option>
+              )}
             </select>
             <div className="flex items-center gap-0.5">
               {[1, 2, 3, 4, 5].map((n) => (
@@ -96,12 +119,18 @@ export const SellerReviewsList: React.FC<SellerReviewsListProps> = ({
             type="text"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Share your feedback on top-ups, items, coins, or gift cards..."
-            className="flex-1 h-9 px-3 rounded-[8px] bg-[#100c28] border border-[#3e2e87] focus:border-[#f5a623] text-[12.5px] text-white placeholder-[#7f76b3] outline-none"
+            disabled={!eligibleProducts.length}
+            placeholder={
+              eligibleProducts.length
+                ? 'Share your feedback on top-ups, items, coins, or gift cards...'
+                : 'Avaliações disponíveis apenas para itens, recargas, moedas e gift cards.'
+            }
+            className="flex-1 h-9 px-3 rounded-[8px] bg-[#100c28] border border-[#3e2e87] focus:border-[#f5a623] text-[12.5px] text-white placeholder-[#7f76b3] outline-none disabled:opacity-60"
           />
           <button
             type="submit"
-            className="h-9 px-4 rounded-[8px] bg-gradient-to-r from-[#6c44f5] to-[#5630d6] hover:brightness-110 text-white text-[12.5px] font-semibold flex items-center gap-1.5 transition-all shrink-0"
+            disabled={!eligibleProducts.length}
+            className="h-9 px-4 rounded-[8px] bg-gradient-to-r from-[#6c44f5] to-[#5630d6] hover:brightness-110 disabled:opacity-50 text-white text-[12.5px] font-semibold flex items-center gap-1.5 transition-all shrink-0"
           >
             <Send className="w-3.5 h-3.5" />
             <span>Send</span>

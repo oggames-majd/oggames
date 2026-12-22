@@ -1,10 +1,15 @@
 import { supabase } from './supabaseClient';
 import type {
+  AccountCredentialsRecord,
   BannerSlide,
   BrandSettings,
   CategoryKey,
+  DemoUserProfile,
   HighlightFeature,
+  MarketplaceOrder,
   MarketplaceProduct,
+  OrderItemRecord,
+  OrderStatus,
   ProductCategoryLabel,
   ProductReview,
 } from '../types/marketplace';
@@ -58,14 +63,51 @@ interface BannerRow {
   target_category: CategoryKey | null;
 }
 
+interface OrderRow {
+  id: string;
+  order_number: string;
+  user_id: string;
+  status: OrderStatus;
+  payment_status: string;
+  currency: string;
+  total_amount: number;
+  notes: string;
+  created_at: string;
+  order_items?: Array<{
+    id: string;
+    order_id: string;
+    product_id: string | null;
+    title_snapshot: string;
+    category_snapshot: Exclude<CategoryKey, 'home'>;
+    game_snapshot: string;
+    unit_price: number;
+    quantity: number;
+    line_total: number;
+  }>;
+}
+
+export type StorageBucketName = 'product-images' | 'banners' | 'avatars';
+
+const ALLOWED_IMAGE_TYPES: Record<StorageBucketName, string[]> = {
+  'product-images': ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+  banners: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+  avatars: ['image/jpeg', 'image/png', 'image/webp'],
+};
+
+const MAX_FILE_BYTES: Record<StorageBucketName, number> = {
+  'product-images': 5 * 1024 * 1024,
+  banners: 8 * 1024 * 1024,
+  avatars: 2 * 1024 * 1024,
+};
+
 function formatRelativeTime(iso: string): string {
   const diffMin = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
-  if (diffMin < 1) return 'Just now';
-  if (diffMin < 60) return `${diffMin} min ago`;
+  if (diffMin < 1) return 'Agora mesmo';
+  if (diffMin < 60) return `${diffMin} min atrás`;
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr} hour${diffHr === 1 ? '' : 's'} ago`;
+  if (diffHr < 24) return `${diffHr} h atrás`;
   const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay} day${diffDay === 1 ? '' : 's'} ago`;
+  return `${diffDay} d atrás`;
 }
 
 function mapProductFromRow(row: ProductRow, reviews: ProductReview[]): MarketplaceProduct {
@@ -127,6 +169,129 @@ function mapProductToRow(p: MarketplaceProduct): ProductRow {
   };
 }
 
+function mapOrderFromRow(row: OrderRow): MarketplaceOrder {
+  const items: OrderItemRecord[] = Array.isArray(row.order_items)
+    ? row.order_items.map((item) => ({
+        id: item.id,
+        orderId: item.order_id,
+        productId: item.product_id,
+        titleSnapshot: item.title_snapshot,
+        categorySnapshot: item.category_snapshot,
+        gameSnapshot: item.game_snapshot,
+        unitPrice: Number(item.unit_price),
+        quantity: Number(item.quantity),
+        lineTotal: Number(item.line_total),
+      }))
+    : [];
+
+  return {
+    id: row.id,
+    orderNumber: row.order_number,
+    userId: row.user_id,
+    status: row.status,
+    paymentStatus: row.payment_status,
+    currency: row.currency,
+    totalAmount: Number(row.total_amount),
+    notes: row.notes || '',
+    createdAt: row.created_at,
+    items,
+  };
+}
+
+export async function checkIsAdmin(): Promise<boolean> {
+  if (!supabase) return false;
+  try {
+    const { data, error } = await supabase.rpc('is_admin');
+    if (error) return false;
+    return Boolean(data);
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchMyProfile(userId: string): Promise<DemoUserProfile | null> {
+  if (!supabase || !userId) return null;
+  try {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('display_name, avatar_url, level, xp_current, xp_next, purchases, topups')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (error || !data) return null;
+    return {
+      name: data.display_name || 'Player',
+      avatarUrl: data.avatar_url || null,
+      level: Number(data.level || 1),
+      xpCurrent: Number(data.xp_current || 0),
+      xpNext: Number(data.xp_next || 300),
+      purchases: Number(data.purchases || 0),
+      topups: Number(data.topups || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function updateMyProfile(
+  userId: string,
+  updates: { displayName?: string; avatarUrl?: string | null }
+): Promise<{ error: string | null }> {
+  if (!supabase || !userId) return { error: 'Sessão não iniciada.' };
+  const payload: Record<string, unknown> = {};
+  if (typeof updates.displayName === 'string') {
+    payload.display_name = updates.displayName.trim().slice(0, 60) || 'Player';
+  }
+  if (updates.avatarUrl !== undefined) {
+    payload.avatar_url = updates.avatarUrl;
+  }
+
+  const { error } = await supabase.from('profiles').update(payload).eq('id', userId);
+  return { error: error ? error.message : null };
+}
+
+export async function uploadStoreImage(
+  bucket: StorageBucketName,
+  file: File,
+  folderPrefix?: string
+): Promise<{ url: string | null; error: string | null }> {
+  if (!supabase) return { url: null, error: 'Supabase não está configurado.' };
+
+  const allowedTypes = ALLOWED_IMAGE_TYPES[bucket];
+  if (!allowedTypes.includes(file.type)) {
+    return {
+      url: null,
+      error: `Formato não permitido. Use: ${allowedTypes.map((t) => t.replace('image/', '')).join(', ')}.`,
+    };
+  }
+
+  if (file.size > MAX_FILE_BYTES[bucket]) {
+    const limitMb = Math.round(MAX_FILE_BYTES[bucket] / (1024 * 1024));
+    return { url: null, error: `A imagem excede o limite de ${limitMb} MB.` };
+  }
+
+  const rawExt = file.name.split('.').pop()?.toLowerCase() || 'jpg';
+  const safeExt = rawExt.replace(/[^a-z0-9]/g, '') || 'jpg';
+  const uniqueName = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${safeExt}`;
+  const cleanPrefix = folderPrefix ? folderPrefix.replace(/[^a-zA-Z0-9_-]/g, '') : '';
+  const storagePath = cleanPrefix ? `${cleanPrefix}/${uniqueName}` : uniqueName;
+
+  const { error: uploadError } = await supabase.storage
+    .from(bucket)
+    .upload(storagePath, file, {
+      cacheControl: '3600',
+      upsert: false,
+      contentType: file.type,
+    });
+
+  if (uploadError) {
+    return { url: null, error: uploadError.message };
+  }
+
+  const { data } = supabase.storage.from(bucket).getPublicUrl(storagePath);
+  return { url: data.publicUrl, error: null };
+}
+
 export async function fetchSupabaseStoreData(): Promise<{
   products: MarketplaceProduct[] | null;
   banners: BannerSlide[] | null;
@@ -150,7 +315,7 @@ export async function fetchSupabaseStoreData(): Promise<{
       supabase.from('reviews').select('*').order('created_at', { ascending: false }),
       supabase.from('banners').select('*').order('sort_order', { ascending: true }),
       supabase.from('games').select('name').order('name', { ascending: true }),
-      supabase.from('brand_settings').select('*').eq('id', 1).maybeSingle(),
+      supabase.from('brand_settings').select('id, site_name, logo_url, admin_email').eq('id', 1).maybeSingle(),
     ]);
 
     const rawReviews: ReviewRow[] = !reviewsRes.error && reviewsRes.data ? reviewsRes.data : [];
@@ -230,29 +395,40 @@ export async function fetchSupabaseStoreData(): Promise<{
   }
 }
 
-export async function dbUpsertProduct(product: MarketplaceProduct): Promise<void> {
-  if (!supabase) return;
+export async function dbUpsertProduct(
+  product: MarketplaceProduct
+): Promise<{ error: string | null }> {
+  if (!supabase) return { error: null };
   const { error } = await supabase.from('products').upsert(mapProductToRow(product));
   if (error) console.error('Supabase upsert product error:', error.message);
+  return { error: error ? error.message : null };
 }
 
-export async function dbDeleteProduct(id: string): Promise<void> {
-  if (!supabase) return;
+export async function dbDeleteProduct(id: string): Promise<{ error: string | null }> {
+  if (!supabase) return { error: null };
   const { error } = await supabase.from('products').delete().eq('id', id);
   if (error) console.error('Supabase delete product error:', error.message);
+  return { error: error ? error.message : null };
 }
 
-export async function dbToggleRandomReviews(id: string, allow: boolean): Promise<void> {
-  if (!supabase) return;
+export async function dbToggleRandomReviews(
+  id: string,
+  allow: boolean
+): Promise<{ error: string | null }> {
+  if (!supabase) return { error: null };
   const { error } = await supabase
     .from('products')
     .update({ allow_random_reviews: allow })
     .eq('id', id);
   if (error) console.error('Supabase update random reviews error:', error.message);
+  return { error: error ? error.message : null };
 }
 
-export async function dbInsertBanner(banner: BannerSlide, sortOrder = 0): Promise<void> {
-  if (!supabase) return;
+export async function dbInsertBanner(
+  banner: BannerSlide,
+  sortOrder = 0
+): Promise<{ error: string | null }> {
+  if (!supabase) return { error: null };
   const { error } = await supabase.from('banners').upsert({
     id: banner.id,
     title: banner.title,
@@ -264,43 +440,52 @@ export async function dbInsertBanner(banner: BannerSlide, sortOrder = 0): Promis
     sort_order: sortOrder,
   });
   if (error) console.error('Supabase insert banner error:', error.message);
+  return { error: error ? error.message : null };
 }
 
-export async function dbDeleteBanner(id: string): Promise<void> {
-  if (!supabase) return;
+export async function dbDeleteBanner(id: string): Promise<{ error: string | null }> {
+  if (!supabase) return { error: null };
   const { error } = await supabase.from('banners').delete().eq('id', id);
   if (error) console.error('Supabase delete banner error:', error.message);
+  return { error: error ? error.message : null };
 }
 
-export async function dbUpdateBrand(brand: BrandSettings): Promise<void> {
-  if (!supabase) return;
-  const { error } = await supabase.from('brand_settings').upsert({
-    id: 1,
-    site_name: brand.siteName,
-    logo_url: brand.logoUrl,
-    admin_email: brand.adminEmail,
-    updated_at: new Date().toISOString(),
-  });
+export async function dbUpdateBrand(brand: BrandSettings): Promise<{ error: string | null }> {
+  if (!supabase) return { error: null };
+  const { error } = await supabase
+    .from('brand_settings')
+    .update({
+      site_name: brand.siteName,
+      logo_url: brand.logoUrl,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', 1);
   if (error) console.error('Supabase update brand error:', error.message);
+  return { error: error ? error.message : null };
 }
 
-export async function dbAddGame(name: string): Promise<void> {
-  if (!supabase) return;
+export async function dbAddGame(name: string): Promise<{ error: string | null }> {
+  if (!supabase) return { error: null };
   const { error } = await supabase.from('games').upsert({ name }, { onConflict: 'name' });
   if (error) console.error('Supabase add game error:', error.message);
+  return { error: error ? error.message : null };
 }
 
-export async function dbRemoveGame(name: string): Promise<void> {
-  if (!supabase) return;
+export async function dbRemoveGame(name: string): Promise<{ error: string | null }> {
+  if (!supabase) return { error: null };
   const { error } = await supabase.from('games').delete().eq('name', name);
   if (error) console.error('Supabase remove game error:', error.message);
+  return { error: error ? error.message : null };
 }
 
 export async function dbInsertReview(
   review: ProductReview & { game: string; itemTitle: string },
   productId: string | null
-): Promise<void> {
-  if (!supabase) return;
+): Promise<{ error: string | null }> {
+  if (!supabase) return { error: null };
+  if (!productId) {
+    return { error: 'Selecione um produto válido para publicar a avaliação.' };
+  }
   const { error } = await supabase.from('reviews').insert({
     id: review.id,
     product_id: productId,
@@ -313,12 +498,100 @@ export async function dbInsertReview(
     item_title: review.itemTitle,
   });
   if (error) console.error('Supabase insert review error:', error.message);
+  return { error: error ? error.message : null };
 }
 
-export async function dbDeleteReview(id: string): Promise<void> {
-  if (!supabase) return;
+export async function dbDeleteReview(id: string): Promise<{ error: string | null }> {
+  if (!supabase) return { error: null };
   const { error } = await supabase.from('reviews').delete().eq('id', id);
   if (error) console.error('Supabase delete review error:', error.message);
+  return { error: error ? error.message : null };
+}
+
+// =============================================================================
+// PRIVATE ACCOUNT CREDENTIALS (ADMIN ONLY VIA RLS)
+// =============================================================================
+
+export async function fetchAccountCredentialsAdmin(
+  productId: string
+): Promise<{ data: AccountCredentialsRecord | null; error: string | null }> {
+  if (!supabase || !productId) return { data: null, error: null };
+  const { data, error } = await supabase
+    .from('account_credentials')
+    .select('product_id, login_identifier, secret_password, recovery_info, extra_notes')
+    .eq('product_id', productId)
+    .maybeSingle();
+
+  if (error) return { data: null, error: error.message };
+  if (!data) return { data: null, error: null };
+
+  return {
+    data: {
+      productId: data.product_id,
+      loginIdentifier: data.login_identifier || '',
+      secretPassword: data.secret_password || '',
+      recoveryInfo: data.recovery_info || '',
+      extraNotes: data.extra_notes || '',
+    },
+    error: null,
+  };
+}
+
+export async function upsertAccountCredentialsAdmin(
+  record: AccountCredentialsRecord
+): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Supabase não configurado.' };
+  const { error } = await supabase.from('account_credentials').upsert({
+    product_id: record.productId,
+    login_identifier: record.loginIdentifier.trim(),
+    secret_password: record.secretPassword,
+    recovery_info: record.recoveryInfo.trim(),
+    extra_notes: record.extraNotes.trim(),
+    updated_at: new Date().toISOString(),
+  });
+  return { error: error ? error.message : null };
+}
+
+// =============================================================================
+// ORDERS (CLIENT READ OWN / ADMIN READ & UPDATE STATUS)
+// =============================================================================
+
+export async function fetchMyOrders(userId: string): Promise<MarketplaceOrder[]> {
+  if (!supabase || !userId) return [];
+  const { data, error } = await supabase
+    .from('orders')
+    .select('id, order_number, user_id, status, payment_status, currency, total_amount, notes, created_at, order_items(*)')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false });
+
+  if (error || !data) return [];
+  return (data as OrderRow[]).map(mapOrderFromRow);
+}
+
+export async function fetchAllOrdersAdmin(): Promise<{
+  orders: MarketplaceOrder[];
+  error: string | null;
+}> {
+  if (!supabase) return { orders: [], error: 'Supabase não configurado.' };
+  const { data, error } = await supabase
+    .from('orders')
+    .select('id, order_number, user_id, status, payment_status, currency, total_amount, notes, created_at, order_items(*)')
+    .order('created_at', { ascending: false });
+
+  if (error) return { orders: [], error: error.message };
+  return { orders: ((data || []) as OrderRow[]).map(mapOrderFromRow), error: null };
+}
+
+export async function updateOrderStatusAdmin(
+  orderId: string,
+  status: OrderStatus
+): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Supabase não configurado.' };
+  const { error } = await supabase
+    .from('orders')
+    .update({ status })
+    .eq('id', orderId);
+  return { error: error ? error.message : null };
 }
 
 export async function dbSeedDemoCatalog(

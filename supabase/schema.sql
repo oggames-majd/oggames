@@ -1,12 +1,16 @@
--- OGGAMES — Supabase PostgreSQL Schema (Final Audited Version)
--- Seguro para execução num projecto Supabase completamente vazio ou existente.
--- Mantém compatibilidade com src/lib/supabaseService.ts.
--- NÃO execute sem rever as notas de auditoria.
+-- =============================================================================
+-- OGGAMES — Supabase SQL Completo (Schema + Triggers + RLS + Storage)
+-- Site: https://oggames.shop
+-- Admins configurados: soueupa008@gmail.com | colorfulcreations086@gmail.com
+--
+-- Cole este ficheiro inteiro no SQL Editor do Supabase e clique em "Run".
+-- É idempotente (pode ser executado num projecto vazio ou actualizado).
+-- =============================================================================
 
 create extension if not exists "pgcrypto";
 
 -- =============================================================================
--- 1. FUNÇÕES AUXILIARES GERAIS
+-- 1. FUNÇÕES AUXILIARES BASE
 -- =============================================================================
 
 create or replace function public.set_updated_at()
@@ -20,7 +24,6 @@ begin
 end;
 $$;
 
--- Verifica se o caller é serviço confiável / proprietário da base de dados
 create or replace function public.is_privileged_db_role()
 returns boolean
 language sql
@@ -33,7 +36,22 @@ as $$
 $$;
 
 -- =============================================================================
--- 2. CONFIGURAÇÕES DA MARCA & ADMIN (linha única id = 1)
+-- 2. LISTA PRIVADA DE ADMINISTRADORES
+-- =============================================================================
+
+create table if not exists public.admin_emails (
+  email text primary key check (position('@' in email) > 1),
+  created_at timestamptz not null default now()
+);
+
+insert into public.admin_emails (email)
+values
+  ('soueupa008@gmail.com'),
+  ('colorfulcreations086@gmail.com')
+on conflict (email) do nothing;
+
+-- =============================================================================
+-- 3. CONFIGURAÇÕES DA MARCA (linha única id = 1)
 -- =============================================================================
 
 create table if not exists public.brand_settings (
@@ -48,8 +66,6 @@ insert into public.brand_settings (id, site_name, admin_email)
 values (1, 'OGGAMES', 'soueupa008@gmail.com')
 on conflict (id) do nothing;
 
--- Impede alteração de admin_email por clientes, MAS permite upsert legítimo
--- do administrador via supabaseService.dbUpdateBrand() quando admin_email não muda.
 create or replace function public.protect_brand_admin_email()
 returns trigger
 language plpgsql
@@ -61,17 +77,16 @@ begin
   if not public.is_privileged_db_role() then
     if tg_op = 'INSERT' then
       -- No PostgreSQL, INSERT ... ON CONFLICT DO UPDATE dispara BEFORE INSERT primeiro.
-      -- Só permitimos seguir se a linha já existir com exactamente o mesmo admin_email.
       if not exists (
         select 1
         from public.brand_settings b
         where b.id = new.id
           and lower(b.admin_email) = new.admin_email
       ) then
-        raise exception 'Apenas o proprietário da base de dados (SQL Editor / service_role) pode criar ou alterar admin_email.';
+        raise exception 'Apenas o proprietário da base de dados pode criar ou alterar admin_email.';
       end if;
     elsif tg_op = 'UPDATE' and new.admin_email is distinct from lower(old.admin_email) then
-      raise exception 'Apenas o proprietário da base de dados (SQL Editor / service_role) pode alterar admin_email.';
+      raise exception 'Apenas o proprietário da base de dados pode alterar admin_email.';
     end if;
   end if;
 
@@ -90,7 +105,7 @@ create trigger trg_brand_settings_updated_at
   for each row execute function public.set_updated_at();
 
 -- =============================================================================
--- 3. PERFIS DE UTILIZADOR & CRIAÇÃO AUTOMÁTICA (EMAIL / GOOGLE OAUTH)
+-- 4. PERFIS DE UTILIZADOR & CRIAÇÃO AUTOMÁTICA (EMAIL + GOOGLE OAUTH)
 -- =============================================================================
 
 create table if not exists public.profiles (
@@ -107,11 +122,8 @@ create table if not exists public.profiles (
   updated_at timestamptz not null default now()
 );
 
--- Compatibilidade caso a tabela já exista de uma versão anterior
-alter table public.profiles
-  add column if not exists role text not null default 'user';
-alter table public.profiles
-  add column if not exists created_at timestamptz not null default now();
+alter table public.profiles add column if not exists role text not null default 'user';
+alter table public.profiles add column if not exists created_at timestamptz not null default now();
 
 do $$
 begin
@@ -126,8 +138,7 @@ begin
 end;
 $$;
 
--- Verifica se o utilizador autenticado é o administrador configurado.
--- Funciona com Email/Password confirmado e com Login Google OAuth (que confirma o email).
+-- Verifica se o utilizador autenticado é um dos admins autorizados (com email confirmado).
 create or replace function public.is_admin()
 returns boolean
 language sql
@@ -147,16 +158,14 @@ as $$
       or exists (
         select 1
         from auth.users u
-        join public.brand_settings b on b.id = 1
+        join public.admin_emails ae on lower(ae.email) = lower(u.email)
         where u.id = auth.uid()
           and u.email_confirmed_at is not null
-          and lower(u.email) = lower(b.admin_email)
-          and lower(coalesce(auth.jwt() ->> 'email', '')) = lower(b.admin_email)
+          and lower(coalesce(auth.jwt() ->> 'email', '')) = lower(ae.email)
       )
     );
 $$;
 
--- Impede alteração direta de role, level, xp_current, xp_next, purchases e topups por clientes.
 create or replace function public.protect_profile_fields()
 returns trigger
 language plpgsql
@@ -194,9 +203,6 @@ create trigger trg_profiles_updated_at
   before update on public.profiles
   for each row execute function public.set_updated_at();
 
--- Cria automaticamente o perfil após registo (Email/Password ou Google OAuth).
--- Google OAuth pode enviar 'name' em vez de 'full_name' e 'picture' em vez de 'avatar_url'.
--- O papel é SEMPRE 'user' (nunca aceita 'role' vindo dos metadados do registo).
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
@@ -239,26 +245,10 @@ begin
   end;
 
   insert into public.profiles (
-    id,
-    display_name,
-    avatar_url,
-    role,
-    level,
-    xp_current,
-    xp_next,
-    purchases,
-    topups
+    id, display_name, avatar_url, role, level, xp_current, xp_next, purchases, topups
   )
   values (
-    new.id,
-    v_display_name,
-    v_avatar_url,
-    'user',
-    1,
-    0,
-    300,
-    0,
-    0
+    new.id, v_display_name, v_avatar_url, 'user', 1, 0, 300, 0, 0
   )
   on conflict (id) do nothing;
 
@@ -272,7 +262,7 @@ create trigger on_auth_user_created
   for each row execute function public.handle_new_user();
 
 -- =============================================================================
--- 4. CATÁLOGO DE JOGOS
+-- 5. CATÁLOGO DE JOGOS
 -- =============================================================================
 
 create table if not exists public.games (
@@ -293,7 +283,7 @@ values
 on conflict (name) do nothing;
 
 -- =============================================================================
--- 5. BANNERS DO HERO CAROUSEL
+-- 6. BANNERS DO HERO CAROUSEL
 -- =============================================================================
 
 create table if not exists public.banners (
@@ -309,7 +299,7 @@ create table if not exists public.banners (
 );
 
 -- =============================================================================
--- 6. PRODUTOS & CONTAS
+-- 7. PRODUTOS & CONTAS (SEM DADOS PRIVADOS DE ACESSO)
 -- =============================================================================
 
 create table if not exists public.products (
@@ -346,7 +336,6 @@ create table if not exists public.products (
   )
 );
 
--- Garante constraint actualizada caso a tabela já exista
 alter table public.products drop constraint if exists accounts_no_rating;
 alter table public.products
   add constraint accounts_no_rating check (
@@ -357,8 +346,6 @@ alter table public.products
     )
   );
 
--- Garante que produtos 'accounts' nunca têm avaliações/classificação
--- e impede converter para 'accounts' um produto que já possua avaliações.
 create or replace function public.enforce_accounts_no_ratings()
 returns trigger
 language plpgsql
@@ -387,7 +374,56 @@ create trigger trg_products_accounts_no_ratings
   for each row execute function public.enforce_accounts_no_ratings();
 
 -- =============================================================================
--- 7. AVALIAÇÕES DE PRODUTOS (OBRIGATÓRIO PRODUTO VÁLIDO E FORA DE 'accounts')
+-- 8. DADOS DE ACESSO PRIVADOS DAS CONTAS DE JOGO (EXCLUSIVO ADMIN)
+--    Nunca visíveis ao público nem a outros clientes.
+-- =============================================================================
+
+create table if not exists public.account_credentials (
+  product_id text primary key references public.products(id) on delete cascade,
+  login_identifier text not null default '',
+  secret_password text not null default '',
+  recovery_info text not null default '',
+  extra_notes text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+create or replace function public.validate_account_credentials_category()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_category text;
+begin
+  select p.category
+    into v_category
+  from public.products p
+  where p.id = new.product_id;
+
+  if v_category is null then
+    raise exception 'Produto não encontrado para dados de acesso: %', new.product_id;
+  end if;
+
+  if v_category <> 'accounts' then
+    raise exception 'Dados de acesso privados só podem ser associados a produtos da categoria accounts.';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_account_credentials_category on public.account_credentials;
+create trigger trg_account_credentials_category
+  before insert or update on public.account_credentials
+  for each row execute function public.validate_account_credentials_category();
+
+drop trigger if exists trg_account_credentials_updated_at on public.account_credentials;
+create trigger trg_account_credentials_updated_at
+  before update on public.account_credentials
+  for each row execute function public.set_updated_at();
+
+-- =============================================================================
+-- 9. AVALIAÇÕES DE PRODUTOS (PROIBIDO SEM PRODUTO VÁLIDO E PROIBIDO EM ACCOUNTS)
 -- =============================================================================
 
 create table if not exists public.reviews (
@@ -407,7 +443,7 @@ create table if not exists public.reviews (
 alter table public.reviews
   add column if not exists user_id uuid references auth.users(id) on delete set null default auth.uid();
 
--- Se já existirem registos antigos com product_id NULL, limpe/associe-os antes de executar.
+-- Garante product_id NOT NULL (caso existam linhas antigas NULL, remova/associe antes)
 alter table public.reviews
   alter column product_id set not null;
 
@@ -450,7 +486,7 @@ create trigger trg_reviews_validate_product
   for each row execute function public.validate_review_product();
 
 -- =============================================================================
--- 8. CARRINHO, ENCOMENDAS, ITENS DE ENCOMENDA, PAGAMENTOS & WEBHOOKS
+-- 10. CARRINHO, PEDIDOS (SEMPRE "pending"), ITENS, PAGAMENTOS & WEBHOOKS
 -- =============================================================================
 
 create table if not exists public.cart_items (
@@ -463,7 +499,6 @@ create table if not exists public.cart_items (
   unique (user_id, product_id)
 );
 
--- Contas são únicas: quantidade no carrinho nunca pode ser diferente de 1
 create or replace function public.enforce_account_cart_quantity()
 returns trigger
 language plpgsql
@@ -482,7 +517,7 @@ begin
   end if;
 
   if v_category = 'accounts' and new.quantity <> 1 then
-    raise exception 'Produtos da categoria accounts são únicos e só permitem quantidade igual a 1.';
+    raise exception 'Contas de jogo são únicas e só permitem quantidade igual a 1.';
   end if;
 
   return new;
@@ -502,7 +537,7 @@ create trigger trg_cart_items_updated_at
 create table if not exists public.orders (
   id uuid primary key default gen_random_uuid(),
   order_number text not null unique default ('OG-' || upper(substring(replace(gen_random_uuid()::text, '-', ''), 1, 10))),
-  user_id uuid not null references auth.users(id) on delete restrict,
+  user_id uuid not null references auth.users(id) on delete restrict default auth.uid(),
   status text not null default 'pending' check (status in ('pending', 'paid', 'processing', 'delivered', 'cancelled', 'refunded')),
   payment_status text not null default 'pending' check (payment_status in ('pending', 'authorized', 'paid', 'failed', 'refunded')),
   currency text not null default '$',
@@ -518,21 +553,40 @@ create table if not exists public.orders (
   constraint order_total_consistent check (total_amount = greatest(0, subtotal_amount - discount_amount))
 );
 
-create or replace function public.sync_order_total()
+-- Força que todo pedido novo criado por um cliente fica SEMPRE "pending"
+-- e impede que o cliente altere o estado, desconto, totais ou datas de pagamento.
+create or replace function public.enforce_pending_order_rules()
 returns trigger
 language plpgsql
 set search_path = public
 as $$
 begin
+  if not public.is_privileged_db_role() and not public.is_admin() then
+    if tg_op = 'INSERT' then
+      new.user_id := auth.uid();
+      new.status := 'pending';
+      new.payment_status := 'pending';
+      new.discount_amount := 0;
+      new.subtotal_amount := 0;
+      new.total_amount := 0;
+      new.rewards_applied := false;
+      new.paid_at := null;
+      new.delivered_at := null;
+    elsif tg_op = 'UPDATE' then
+      raise exception 'Apenas o administrador pode alterar o estado ou os dados de um pedido.';
+    end if;
+  end if;
+
   new.total_amount := greatest(0, coalesce(new.subtotal_amount, 0) - coalesce(new.discount_amount, 0));
   return new;
 end;
 $$;
 
 drop trigger if exists trg_orders_sync_total on public.orders;
-create trigger trg_orders_sync_total
-  before insert or update of subtotal_amount, discount_amount on public.orders
-  for each row execute function public.sync_order_total();
+drop trigger if exists trg_orders_enforce_pending on public.orders;
+create trigger trg_orders_enforce_pending
+  before insert or update on public.orders
+  for each row execute function public.enforce_pending_order_rules();
 
 drop trigger if exists trg_orders_updated_at on public.orders;
 create trigger trg_orders_updated_at
@@ -553,6 +607,48 @@ create table if not exists public.order_items (
   constraint order_items_accounts_single_qty check (category_snapshot <> 'accounts' or quantity = 1)
 );
 
+-- Ao criar itens de pedido, força preço e dados oficiais a partir da tabela products
+create or replace function public.enforce_order_item_snapshot()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_prod public.products%rowtype;
+  v_order public.orders%rowtype;
+begin
+  if not public.is_privileged_db_role() and not public.is_admin() then
+    select * into v_order from public.orders where id = new.order_id;
+    if not found or v_order.user_id <> auth.uid() then
+      raise exception 'Pedido inválido ou sem permissão.';
+    end if;
+    if v_order.status <> 'pending' then
+      raise exception 'Só é possível adicionar itens a pedidos pendentes.';
+    end if;
+
+    select * into v_prod from public.products where id = new.product_id;
+    if not found then
+      raise exception 'Produto inválido no pedido.';
+    end if;
+
+    new.title_snapshot := v_prod.title;
+    new.category_snapshot := v_prod.category;
+    new.game_snapshot := v_prod.game;
+    new.unit_price := v_prod.price;
+    if v_prod.category = 'accounts' then
+      new.quantity := 1;
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_order_items_snapshot on public.order_items;
+create trigger trg_order_items_snapshot
+  before insert on public.order_items
+  for each row execute function public.enforce_order_item_snapshot();
+
 create or replace function public.recalculate_order_totals()
 returns trigger
 language plpgsql
@@ -563,10 +659,8 @@ declare
   v_subtotal numeric(10, 2);
 begin
   if tg_op = 'UPDATE' and old.order_id is distinct from new.order_id then
-    select coalesce(sum(line_total), 0)
-      into v_subtotal
-    from public.order_items
-    where order_id = old.order_id;
+    select coalesce(sum(line_total), 0) into v_subtotal
+    from public.order_items where order_id = old.order_id;
 
     update public.orders
     set subtotal_amount = v_subtotal
@@ -574,20 +668,16 @@ begin
   end if;
 
   if tg_op = 'DELETE' then
-    select coalesce(sum(line_total), 0)
-      into v_subtotal
-    from public.order_items
-    where order_id = old.order_id;
+    select coalesce(sum(line_total), 0) into v_subtotal
+    from public.order_items where order_id = old.order_id;
 
     update public.orders
     set subtotal_amount = v_subtotal
     where id = old.order_id;
     return old;
   else
-    select coalesce(sum(line_total), 0)
-      into v_subtotal
-    from public.order_items
-    where order_id = new.order_id;
+    select coalesce(sum(line_total), 0) into v_subtotal
+    from public.order_items where order_id = new.order_id;
 
     update public.orders
     set subtotal_amount = v_subtotal
@@ -602,8 +692,6 @@ create trigger trg_order_items_recalc
   after insert or update or delete on public.order_items
   for each row execute function public.recalculate_order_totals();
 
--- Credita compras, carregamentos, XP e nível uma única vez quando a encomenda
--- transita de pendente para paga ou entregue (após os itens existirem).
 create or replace function public.apply_order_rewards()
 returns trigger
 language plpgsql
@@ -629,8 +717,7 @@ begin
      and (new.payment_status = 'paid' or new.status in ('paid', 'delivered')) then
     new.rewards_applied := true;
 
-    select coalesce(sum(oi.quantity), 0)
-      into v_topup_qty
+    select coalesce(sum(oi.quantity), 0) into v_topup_qty
     from public.order_items oi
     where oi.order_id = new.id
       and oi.category_snapshot = 'topups';
@@ -672,6 +759,7 @@ create trigger trg_orders_apply_rewards
   before update of status, payment_status on public.orders
   for each row execute function public.apply_order_rewards();
 
+-- Pagamentos (prontos para futura integração de checkout; sem escrita por clientes)
 create table if not exists public.payments (
   id uuid primary key default gen_random_uuid(),
   order_id uuid not null references public.orders(id) on delete cascade,
@@ -687,7 +775,6 @@ create table if not exists public.payments (
   updated_at timestamptz not null default now()
 );
 
--- Garante que o titular do pagamento coincide sempre com o dono da encomenda
 create or replace function public.validate_payment_owner()
 returns trigger
 language plpgsql
@@ -696,10 +783,8 @@ as $$
 declare
   v_order_user_id uuid;
 begin
-  select o.user_id
-    into v_order_user_id
-  from public.orders o
-  where o.id = new.order_id;
+  select o.user_id into v_order_user_id
+  from public.orders o where o.id = new.order_id;
 
   if v_order_user_id is null then
     raise exception 'Encomenda inválida para pagamento.';
@@ -727,7 +812,6 @@ create trigger trg_payments_updated_at
   before update on public.payments
   for each row execute function public.set_updated_at();
 
--- Registo idempotente de eventos de webhook (ex.: Stripe, PayPal, Multicaixa)
 create table if not exists public.payment_webhook_events (
   id uuid primary key default gen_random_uuid(),
   provider text not null check (char_length(btrim(provider)) > 0),
@@ -743,193 +827,8 @@ create table if not exists public.payment_webhook_events (
   unique (provider, event_id)
 );
 
--- RPC exclusiva para Edge Functions / backend (service_role) após verificar a assinatura do webhook.
--- Garante deduplicação, validação de moeda/valor, atualização atómica de payment + order
--- e disparo único de XP/compras/carregamentos.
-create or replace function public.confirm_payment_webhook(
-  p_provider text,
-  p_event_id text,
-  p_event_type text,
-  p_order_id uuid,
-  p_provider_reference text,
-  p_amount numeric,
-  p_currency text,
-  p_status text,
-  p_payload jsonb default '{}'::jsonb
-)
-returns jsonb
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_provider text := lower(btrim(coalesce(p_provider, '')));
-  v_event_id text := btrim(coalesce(p_event_id, ''));
-  v_event_type text := btrim(coalesce(p_event_type, ''));
-  v_ref text := nullif(btrim(coalesce(p_provider_reference, '')), '');
-  v_currency text := upper(btrim(coalesce(p_currency, '')));
-  v_status text := lower(btrim(coalesce(p_status, '')));
-  v_event_row_id uuid;
-  v_order public.orders%rowtype;
-  v_order_currency text;
-begin
-  if v_provider = '' or v_event_id = '' or v_event_type = '' then
-    raise exception 'provider, event_id e event_type são obrigatórios.';
-  end if;
-
-  if v_ref is null then
-    raise exception 'provider_reference é obrigatório para confirmação de pagamento.';
-  end if;
-
-  if v_status not in ('pending', 'authorized', 'succeeded', 'failed', 'refunded') then
-    raise exception 'Estado de pagamento inválido: %', v_status;
-  end if;
-
-  if p_amount is null or p_amount < 0 then
-    raise exception 'Valor de pagamento inválido.';
-  end if;
-
-  -- Deduplicação atómica por (provider, event_id)
-  insert into public.payment_webhook_events (
-    provider, event_id, event_type, order_id, provider_reference, status, payload
-  )
-  values (
-    v_provider,
-    v_event_id,
-    v_event_type,
-    p_order_id,
-    v_ref,
-    'received',
-    case when jsonb_typeof(coalesce(p_payload, '{}'::jsonb)) = 'object' then coalesce(p_payload, '{}'::jsonb) else '{}'::jsonb end
-  )
-  on conflict (provider, event_id) do nothing
-  returning id into v_event_row_id;
-
-  if v_event_row_id is null then
-    return jsonb_build_object(
-      'ok', true,
-      'duplicate', true,
-      'provider', v_provider,
-      'event_id', v_event_id
-    );
-  end if;
-
-  select *
-    into v_order
-  from public.orders
-  where id = p_order_id
-  for update;
-
-  if not found then
-    update public.payment_webhook_events
-    set status = 'ignored',
-        error_message = 'Encomenda não encontrada.',
-        processed_at = now()
-    where id = v_event_row_id;
-
-    return jsonb_build_object(
-      'ok', false,
-      'ignored', true,
-      'reason', 'order_not_found'
-    );
-  end if;
-
-  v_order_currency := upper(btrim(v_order.currency));
-  -- Considera '$' e 'USD' equivalentes para evitar rejeições por formatação do gateway
-  if not (
-    v_currency = v_order_currency
-    or (v_currency = 'USD' and v_order_currency = '$')
-    or (v_currency = '$' and v_order_currency = 'USD')
-  ) then
-    update public.payment_webhook_events
-    set status = 'ignored',
-        error_message = format('Moeda divergente: esperado %s, recebido %s', v_order.currency, p_currency),
-        processed_at = now()
-    where id = v_event_row_id;
-
-    return jsonb_build_object(
-      'ok', false,
-      'ignored', true,
-      'reason', 'currency_mismatch'
-    );
-  end if;
-
-  if v_status = 'succeeded' and p_amount < v_order.total_amount then
-    update public.payment_webhook_events
-    set status = 'ignored',
-        error_message = format('Valor insuficiente: esperado %s, recebido %s', v_order.total_amount, p_amount),
-        processed_at = now()
-    where id = v_event_row_id;
-
-    return jsonb_build_object(
-      'ok', false,
-      'ignored', true,
-      'reason', 'amount_mismatch'
-    );
-  end if;
-
-  -- Upsert do pagamento
-  insert into public.payments (
-    order_id, user_id, provider, provider_reference, amount, currency, status, metadata, paid_at
-  )
-  values (
-    v_order.id,
-    v_order.user_id,
-    v_provider,
-    v_ref,
-    p_amount,
-    v_order.currency,
-    v_status,
-    jsonb_build_object('event_id', v_event_id, 'event_type', v_event_type),
-    case when v_status = 'succeeded' then now() else null end
-  )
-  on conflict (provider_reference) do update
-  set
-    status = excluded.status,
-    amount = excluded.amount,
-    metadata = public.payments.metadata || excluded.metadata,
-    paid_at = coalesce(public.payments.paid_at, excluded.paid_at),
-    updated_at = now();
-
-  -- Atualiza estado da encomenda de forma segura (sem regredir 'delivered')
-  if v_status = 'succeeded' and v_order.status not in ('cancelled', 'refunded') then
-    update public.orders
-    set
-      payment_status = 'paid',
-      status = case when status = 'delivered' then 'delivered' else 'paid' end
-    where id = v_order.id;
-  elsif v_status = 'authorized' and v_order.payment_status = 'pending' then
-    update public.orders
-    set payment_status = 'authorized'
-    where id = v_order.id;
-  elsif v_status = 'failed' and v_order.payment_status in ('pending', 'authorized') then
-    update public.orders
-    set payment_status = 'failed'
-    where id = v_order.id;
-  elsif v_status = 'refunded' then
-    update public.orders
-    set
-      payment_status = 'refunded',
-      status = 'refunded'
-    where id = v_order.id;
-  end if;
-
-  update public.payment_webhook_events
-  set status = 'processed',
-      processed_at = now()
-  where id = v_event_row_id;
-
-  return jsonb_build_object(
-    'ok', true,
-    'duplicate', false,
-    'order_id', v_order.id,
-    'payment_status', v_status
-  );
-end;
-$$;
-
 -- =============================================================================
--- 9. ÍNDICES DE PERFORMANCE
+-- 11. ÍNDICES DE PERFORMANCE
 -- =============================================================================
 
 create index if not exists idx_banners_sort_order on public.banners (sort_order);
@@ -948,17 +847,17 @@ create index if not exists idx_order_items_order_id on public.order_items (order
 create index if not exists idx_order_items_product_id on public.order_items (product_id);
 create index if not exists idx_payments_order_id on public.payments (order_id);
 create index if not exists idx_payments_user_id on public.payments (user_id);
-create index if not exists idx_webhook_events_order_id on public.payment_webhook_events (order_id);
-create index if not exists idx_webhook_events_status on public.payment_webhook_events (status);
 
 -- =============================================================================
--- 10. PRIVILÉGIOS & ROW LEVEL SECURITY (RLS)
+-- 12. PRIVILÉGIOS & ROW LEVEL SECURITY (RLS)
 -- =============================================================================
 
+alter table public.admin_emails enable row level security;
 alter table public.brand_settings enable row level security;
 alter table public.games enable row level security;
 alter table public.banners enable row level security;
 alter table public.products enable row level security;
+alter table public.account_credentials enable row level security;
 alter table public.reviews enable row level security;
 alter table public.profiles enable row level security;
 alter table public.cart_items enable row level security;
@@ -967,32 +866,35 @@ alter table public.order_items enable row level security;
 alter table public.payments enable row level security;
 alter table public.payment_webhook_events enable row level security;
 
--- Privilégios mínimos em funções internas
+-- Funções internas protegidas
 revoke execute on function public.handle_new_user() from public, anon, authenticated;
 revoke execute on function public.protect_brand_admin_email() from public, anon, authenticated;
 revoke execute on function public.protect_profile_fields() from public, anon, authenticated;
 revoke execute on function public.enforce_accounts_no_ratings() from public, anon, authenticated;
+revoke execute on function public.validate_account_credentials_category() from public, anon, authenticated;
 revoke execute on function public.validate_review_product() from public, anon, authenticated;
 revoke execute on function public.enforce_account_cart_quantity() from public, anon, authenticated;
-revoke execute on function public.sync_order_total() from public, anon, authenticated;
+revoke execute on function public.enforce_pending_order_rules() from public, anon, authenticated;
+revoke execute on function public.enforce_order_item_snapshot() from public, anon, authenticated;
 revoke execute on function public.recalculate_order_totals() from public, anon, authenticated;
 revoke execute on function public.apply_order_rewards() from public, anon, authenticated;
 revoke execute on function public.validate_payment_owner() from public, anon, authenticated;
 
-revoke execute on function public.confirm_payment_webhook(text, text, text, uuid, text, numeric, text, text, jsonb) from public, anon, authenticated;
-grant execute on function public.confirm_payment_webhook(text, text, text, uuid, text, numeric, text, text, jsonb) to service_role;
-
 revoke execute on function public.is_admin() from public, anon;
 grant execute on function public.is_admin() to authenticated, service_role;
 
--- Privilégios explícitos nas tabelas do catálogo (compatível com projecto Supabase vazio)
+-- Privilégios mínimos por tabela
+revoke all on public.admin_emails from public, anon, authenticated;
+grant select on public.admin_emails to authenticated;
+
+revoke all on public.account_credentials from public, anon;
+grant select, insert, update, delete on public.account_credentials to authenticated;
+
 grant select on public.brand_settings, public.games, public.banners, public.products, public.reviews to anon;
 grant select, insert, update, delete on public.brand_settings, public.games, public.banners, public.products, public.reviews to authenticated;
 
--- Privilégios mínimos nas tabelas de utilizador e comércio
 revoke all on public.profiles from anon;
-revoke insert, delete, truncate on public.profiles from authenticated;
-revoke update on public.profiles from authenticated;
+revoke insert, delete, truncate, update on public.profiles from authenticated;
 grant select, update (display_name, avatar_url) on public.profiles to authenticated;
 
 revoke all on public.cart_items from anon;
@@ -1010,28 +912,29 @@ grant select, insert, update, delete on public.payments to authenticated;
 revoke all on public.payment_webhook_events from public, anon, authenticated;
 grant select on public.payment_webhook_events to authenticated;
 
--- Leitura pública do catálogo da loja
+-- Admin Emails: visível apenas para administradores
+drop policy if exists "Admin read admin emails" on public.admin_emails;
+create policy "Admin read admin emails" on public.admin_emails
+  for select to authenticated
+  using (public.is_admin());
+
+-- Catálogo público: visitantes só podem VER
 drop policy if exists "Public read brand" on public.brand_settings;
-create policy "Public read brand" on public.brand_settings
-  for select using (true);
+create policy "Public read brand" on public.brand_settings for select using (true);
 
 drop policy if exists "Public read games" on public.games;
-create policy "Public read games" on public.games
-  for select using (true);
+create policy "Public read games" on public.games for select using (true);
 
 drop policy if exists "Public read banners" on public.banners;
-create policy "Public read banners" on public.banners
-  for select using (true);
+create policy "Public read banners" on public.banners for select using (true);
 
 drop policy if exists "Public read products" on public.products;
-create policy "Public read products" on public.products
-  for select using (true);
+create policy "Public read products" on public.products for select using (true);
 
 drop policy if exists "Public read reviews" on public.reviews;
-create policy "Public read reviews" on public.reviews
-  for select using (true);
+create policy "Public read reviews" on public.reviews for select using (true);
 
--- Escrita exclusiva do administrador configurado
+-- Escrita exclusiva do Admin no catálogo
 drop policy if exists "Admin write brand" on public.brand_settings;
 create policy "Admin write brand" on public.brand_settings
   for all to authenticated
@@ -1056,7 +959,14 @@ create policy "Admin write products" on public.products
   using (public.is_admin())
   with check (public.is_admin());
 
--- Avaliações: utilizadores autenticados só podem avaliar produtos válidos fora de 'accounts'
+-- Credenciais das contas de jogo: NUNCA visíveis ao público nem a clientes comuns
+drop policy if exists "Admin only account credentials" on public.account_credentials;
+create policy "Admin only account credentials" on public.account_credentials
+  for all to authenticated
+  using (public.is_admin())
+  with check (public.is_admin());
+
+-- Avaliações: utilizadores autenticados só em produtos válidos fora de 'accounts'
 drop policy if exists "Authenticated insert reviews" on public.reviews;
 create policy "Authenticated insert reviews" on public.reviews
   for insert to authenticated
@@ -1065,10 +975,8 @@ create policy "Authenticated insert reviews" on public.reviews
     and user_id = auth.uid()
     and product_id is not null
     and exists (
-      select 1
-      from public.products p
-      where p.id = product_id
-        and p.category <> 'accounts'
+      select 1 from public.products p
+      where p.id = product_id and p.category <> 'accounts'
     )
   );
 
@@ -1080,10 +988,8 @@ create policy "Admin update reviews" on public.reviews
     public.is_admin()
     and product_id is not null
     and exists (
-      select 1
-      from public.products p
-      where p.id = product_id
-        and p.category <> 'accounts'
+      select 1 from public.products p
+      where p.id = product_id and p.category <> 'accounts'
     )
   );
 
@@ -1093,10 +999,8 @@ create policy "Admin or owner delete reviews" on public.reviews
   for delete to authenticated
   using (public.is_admin() or (user_id is not null and user_id = auth.uid()));
 
--- Perfis: leitura própria ou admin; atualização limitada a display_name e avatar_url;
--- criação feita exclusivamente pelo trigger handle_new_user() em auth.users
+-- Perfis: cada utilizador lê e altera apenas display_name/avatar_url do seu perfil
 drop policy if exists "Users insert own profile" on public.profiles;
-
 drop policy if exists "Users read own profile" on public.profiles;
 create policy "Users read own profile" on public.profiles
   for select to authenticated
@@ -1108,7 +1012,7 @@ create policy "Users update own profile" on public.profiles
   using (auth.uid() = id)
   with check (auth.uid() = id);
 
--- Carrinho: cada utilizador gere apenas os seus próprios itens (admin pode consultar)
+-- Carrinho: exclusivo de cada utilizador
 drop policy if exists "Users read own cart" on public.cart_items;
 create policy "Users read own cart" on public.cart_items
   for select to authenticated
@@ -1130,39 +1034,74 @@ create policy "Users delete own cart" on public.cart_items
   for delete to authenticated
   using (auth.uid() = user_id);
 
--- Encomendas: cliente vê apenas as suas; gestão apenas pelo admin ou backend (service_role)
+-- Pedidos: cliente só vê os seus e só cria pedidos "pending"; NÃO pode alterar estado nem apagar
 drop policy if exists "Users read own orders" on public.orders;
 create policy "Users read own orders" on public.orders
   for select to authenticated
   using (auth.uid() = user_id or public.is_admin());
 
+drop policy if exists "Users create pending own orders" on public.orders;
+create policy "Users create pending own orders" on public.orders
+  for insert to authenticated
+  with check (
+    auth.uid() = user_id
+    and status = 'pending'
+    and payment_status = 'pending'
+    and discount_amount = 0
+    and rewards_applied = false
+    and paid_at is null
+    and delivered_at is null
+  );
+
 drop policy if exists "Admin manage orders" on public.orders;
-create policy "Admin manage orders" on public.orders
-  for all to authenticated
+drop policy if exists "Admin update orders" on public.orders;
+create policy "Admin update orders" on public.orders
+  for update to authenticated
   using (public.is_admin())
   with check (public.is_admin());
 
--- Itens de encomenda: cliente vê apenas os das suas encomendas; gestão apenas pelo admin ou backend
+drop policy if exists "Admin delete orders" on public.orders;
+create policy "Admin delete orders" on public.orders
+  for delete to authenticated
+  using (public.is_admin());
+
+-- Itens de pedido: cliente só vê os seus e só insere em pedidos próprios "pending"
 drop policy if exists "Users read own order items" on public.order_items;
 create policy "Users read own order items" on public.order_items
   for select to authenticated
   using (
     public.is_admin()
     or exists (
-      select 1
-      from public.orders o
+      select 1 from public.orders o
+      where o.id = order_id and o.user_id = auth.uid()
+    )
+  );
+
+drop policy if exists "Users insert own pending order items" on public.order_items;
+create policy "Users insert own pending order items" on public.order_items
+  for insert to authenticated
+  with check (
+    exists (
+      select 1 from public.orders o
       where o.id = order_id
         and o.user_id = auth.uid()
+        and o.status = 'pending'
     )
   );
 
 drop policy if exists "Admin manage order items" on public.order_items;
-create policy "Admin manage order items" on public.order_items
-  for all to authenticated
+drop policy if exists "Admin update order items" on public.order_items;
+create policy "Admin update order items" on public.order_items
+  for update to authenticated
   using (public.is_admin())
   with check (public.is_admin());
 
--- Pagamentos: cliente vê apenas os seus; gestão apenas pelo admin ou backend/webhooks (service_role)
+drop policy if exists "Admin delete order items" on public.order_items;
+create policy "Admin delete order items" on public.order_items
+  for delete to authenticated
+  using (public.is_admin());
+
+-- Pagamentos & Webhooks: leitura própria/admin; gestão apenas admin (ou futuro backend)
 drop policy if exists "Users read own payments" on public.payments;
 create policy "Users read own payments" on public.payments
   for select to authenticated
@@ -1174,14 +1113,13 @@ create policy "Admin manage payments" on public.payments
   using (public.is_admin())
   with check (public.is_admin());
 
--- Eventos de webhook: leitura apenas para o admin; escrita apenas via service_role / confirm_payment_webhook
 drop policy if exists "Admin read webhook events" on public.payment_webhook_events;
 create policy "Admin read webhook events" on public.payment_webhook_events
   for select to authenticated
   using (public.is_admin());
 
 -- =============================================================================
--- 11. SUPABASE STORAGE (IMAGENS DE PRODUTOS, BANNERS & AVATARES)
+-- 13. SUPABASE STORAGE (product-images, banners, avatars)
 -- =============================================================================
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
@@ -1275,24 +1213,7 @@ create policy "Users delete own avatar" on storage.objects
   );
 
 -- =============================================================================
--- OPCIONAL (apenas se já existirem utilizadores criados antes deste script):
--- insert into public.profiles (id, display_name, avatar_url, role)
--- select
---   u.id,
---   coalesce(nullif(btrim(left(coalesce(u.raw_user_meta_data ->> 'full_name', u.raw_user_meta_data ->> 'name', split_part(coalesce(u.email, ''), '@', 1), 'Player'), 60)), ''), 'Player'),
---   case when coalesce(u.raw_user_meta_data ->> 'avatar_url', u.raw_user_meta_data ->> 'picture', '') ~* '^https?://'
---        then coalesce(nullif(btrim(u.raw_user_meta_data ->> 'avatar_url'), ''), nullif(btrim(u.raw_user_meta_data ->> 'picture'), ''))
---        else null end,
---   'user'
--- from auth.users u
--- on conflict (id) do nothing;
---
--- OPCIONAL (promover explicitamente a conta admin confirmada):
--- update public.profiles
--- set role = 'admin'
--- where id = (
---   select id from auth.users
---   where lower(email) = lower('soueupa008@gmail.com')
---     and email_confirmed_at is not null
--- );
+-- NOTA: Como os e-mails soueupa008@gmail.com e colorfulcreations086@gmail.com
+-- já estão em public.admin_emails, assim que confirmarem o e-mail (ou entrarem
+-- com Google), são reconhecidos automaticamente como admin pela função is_admin().
 -- =============================================================================

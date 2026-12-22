@@ -1,12 +1,19 @@
 import React, { useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   BadgeCheck,
   Clock,
+  Eye,
+  EyeOff,
   Image as ImageIcon,
+  KeyRound,
+  Loader2,
   MessageSquarePlus,
+  Package,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Shield,
   Sparkles,
@@ -14,16 +21,21 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type {
-  BannerSlide,
-  BrandSettings,
-  CategoryKey,
-  FeatureBarTone,
-  HighlightFeature,
-  MarketplaceProduct,
-  ProductReview,
-  ReviewScheduleSettings,
+import {
+  ADMIN_EMAILS,
+  type AccountCredentialsRecord,
+  type BannerSlide,
+  type BrandSettings,
+  type CategoryKey,
+  type FeatureBarTone,
+  type HighlightFeature,
+  type MarketplaceOrder,
+  type MarketplaceProduct,
+  type OrderStatus,
+  type ProductReview,
+  type ReviewScheduleSettings,
 } from '../types/marketplace';
+import type { StorageBucketName } from '../lib/supabaseService';
 import { ASSETS, CATEGORY_TAG_MAP } from '../data/demoData';
 
 interface AdminPanelProps {
@@ -31,32 +43,42 @@ interface AdminPanelProps {
   banners: BannerSlide[];
   games: string[];
   brand: BrandSettings;
+  orders: MarketplaceOrder[];
+  ordersLoading: boolean;
+  adminEmailActive: string | null;
   communityReviews: (ProductReview & { game: string; itemTitle: string })[];
   reviewSchedule: ReviewScheduleSettings;
   onClose: () => void;
-  onSaveProduct: (product: MarketplaceProduct) => void;
-  onDeleteProduct: (id: string) => void;
-  onSaveBanner: (banner: BannerSlide) => void;
-  onDeleteBanner: (id: string) => void;
-  onUpdateBrand: (next: Partial<BrandSettings>) => void;
-  onAddGame: (game: string) => void;
-  onRemoveGame: (game: string) => void;
+  onSaveProduct: (
+    product: MarketplaceProduct,
+    credentials?: Omit<AccountCredentialsRecord, 'productId'>
+  ) => Promise<{ error: string | null }>;
+  onLoadAccountCredentials: (
+    productId: string
+  ) => Promise<{ data: AccountCredentialsRecord | null; error: string | null }>;
+  onDeleteProduct: (id: string) => Promise<{ error: string | null }>;
+  onSaveBanner: (banner: BannerSlide) => Promise<{ error: string | null }>;
+  onDeleteBanner: (id: string) => Promise<{ error: string | null }>;
+  onUpdateBrand: (next: Partial<BrandSettings>) => Promise<{ error: string | null }>;
+  onAddGame: (game: string) => Promise<{ error: string | null }>;
+  onRemoveGame: (game: string) => Promise<{ error: string | null }>;
   onUpdateSchedule: (next: Partial<ReviewScheduleSettings>) => void;
   onGenerateReviewNow: (targetProductId: string) => void;
-  onToggleProductRandomReviews: (productId: string) => void;
-  onDeleteCommunityReview: (id: string) => void;
+  onToggleProductRandomReviews: (productId: string) => Promise<{ error: string | null }>;
+  onDeleteCommunityReview: (id: string) => Promise<{ error: string | null }>;
+  onUploadImage: (
+    bucket: StorageBucketName,
+    file: File
+  ) => Promise<{ url: string | null; error: string | null }>;
+  onRefreshOrders: () => Promise<void>;
+  onUpdateOrderStatus: (
+    orderId: string,
+    status: OrderStatus
+  ) => Promise<{ error: string | null }>;
   onResetAll: () => void;
 }
 
-type AdminTab = 'listings' | 'banners' | 'brand' | 'reviews' | 'games';
-
-function readFileAsDataUrl(file: File, cb: (url: string) => void) {
-  const reader = new FileReader();
-  reader.onload = () => {
-    if (typeof reader.result === 'string') cb(reader.result);
-  };
-  reader.readAsDataURL(file);
-}
+type AdminTab = 'listings' | 'orders' | 'banners' | 'brand' | 'reviews' | 'games';
 
 const EMPTY_BARS: HighlightFeature[] = [
   { label: 'V-Bucks', value: '5,000', tone: 'gold' },
@@ -65,15 +87,28 @@ const EMPTY_BARS: HighlightFeature[] = [
   { label: 'Level', value: '420', tone: 'teal' },
 ];
 
+const ORDER_STATUS_OPTIONS: Array<{ value: OrderStatus; label: string }> = [
+  { value: 'pending', label: 'Pendente' },
+  { value: 'processing', label: 'Em processamento' },
+  { value: 'paid', label: 'Pago' },
+  { value: 'delivered', label: 'Entregue' },
+  { value: 'cancelled', label: 'Cancelado' },
+  { value: 'refunded', label: 'Reembolsado' },
+];
+
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   products,
   banners,
   games,
   brand,
+  orders,
+  ordersLoading,
+  adminEmailActive,
   communityReviews,
   reviewSchedule,
   onClose,
   onSaveProduct,
+  onLoadAccountCredentials,
   onDeleteProduct,
   onSaveBanner,
   onDeleteBanner,
@@ -84,6 +119,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onGenerateReviewNow,
   onToggleProductRandomReviews,
   onDeleteCommunityReview,
+  onUploadImage,
+  onRefreshOrders,
+  onUpdateOrderStatus,
   onResetAll,
 }) => {
   const [tab, setTab] = useState<AdminTab>('listings');
@@ -106,6 +144,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [description, setDescription] = useState('');
   const [bars, setBars] = useState<HighlightFeature[]>(EMPTY_BARS);
 
+  // Private credentials (NEVER stored in products table; saved in account_credentials)
+  const [credLogin, setCredLogin] = useState('');
+  const [credPassword, setCredPassword] = useState('');
+  const [credRecovery, setCredRecovery] = useState('');
+  const [credNotes, setCredNotes] = useState('');
+  const [showCredPassword, setShowCredPassword] = useState(false);
+  const [loadingCreds, setLoadingCreds] = useState(false);
+
   // Banner editor state
   const [bannerTitle, setBannerTitle] = useState('');
   const [bannerSubtitle, setBannerSubtitle] = useState('');
@@ -115,11 +161,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Game catalog input
   const [newGameInput, setNewGameInput] = useState('');
 
+  // Upload & save status
+  const [uploadingField, setUploadingField] = useState<'product' | 'banner' | 'logo' | null>(null);
+  const [savingListing, setSavingListing] = useState(false);
+  const [savingBanner, setSavingBanner] = useState(false);
+  const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [errorNotice, setErrorNotice] = useState<string | null>(null);
 
   const flashNotice = (msg: string) => {
+    setErrorNotice(null);
     setSavedNotice(msg);
-    window.setTimeout(() => setSavedNotice(null), 2600);
+    window.setTimeout(() => setSavedNotice(null), 3000);
+  };
+
+  const flashError = (msg: string) => {
+    setSavedNotice(null);
+    setErrorNotice(msg);
+    window.setTimeout(() => setErrorNotice(null), 4500);
+  };
+
+  const resetCredentialsForm = () => {
+    setCredLogin('');
+    setCredPassword('');
+    setCredRecovery('');
+    setCredNotes('');
+    setShowCredPassword(false);
   };
 
   const resetProductForm = () => {
@@ -139,9 +206,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setResponseTime('15 Min');
     setDescription('');
     setBars([...EMPTY_BARS]);
+    resetCredentialsForm();
   };
 
-  const loadProductForEdit = (p: MarketplaceProduct) => {
+  const loadProductForEdit = async (p: MarketplaceProduct) => {
     setEditingId(p.id);
     setCategory(p.category);
     setGame(p.game);
@@ -158,10 +226,48 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setResponseTime(p.responseTime);
     setDescription(p.description);
     setBars(p.featuredBarItems.length ? [...p.featuredBarItems] : [...EMPTY_BARS]);
+    resetCredentialsForm();
     setTab('listings');
+
+    if (p.category === 'accounts') {
+      setLoadingCreds(true);
+      try {
+        const res = await onLoadAccountCredentials(p.id);
+        if (res.error) {
+          flashError(`Não foi possível carregar dados privados: ${res.error}`);
+        } else if (res.data) {
+          setCredLogin(res.data.loginIdentifier);
+          setCredPassword(res.data.secretPassword);
+          setCredRecovery(res.data.recoveryInfo);
+          setCredNotes(res.data.extraNotes);
+        }
+      } finally {
+        setLoadingCreds(false);
+      }
+    }
   };
 
-  const handleSaveListing = (e: React.FormEvent) => {
+  const handleStorageUpload = async (
+    bucket: StorageBucketName,
+    field: 'product' | 'banner' | 'logo',
+    file: File,
+    onUrl: (url: string) => void
+  ) => {
+    setUploadingField(field);
+    try {
+      const { url, error } = await onUploadImage(bucket, file);
+      if (error || !url) {
+        flashError(error || 'Falha ao enviar imagem para o Storage.');
+        return;
+      }
+      onUrl(url);
+      flashNotice('Imagem carregada no Supabase Storage!');
+    } finally {
+      setUploadingField(null);
+    }
+  };
+
+  const handleSaveListing = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedTitle = title.trim();
     if (!trimmedTitle) return;
@@ -202,31 +308,60 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       isDemo: false,
     };
 
-    onSaveProduct(nextProduct);
-    if (!games.includes(cleanGame)) {
-      onAddGame(cleanGame);
+    const credentialsPayload =
+      isAccount &&
+      (credLogin.trim() || credPassword || credRecovery.trim() || credNotes.trim())
+        ? {
+            loginIdentifier: credLogin.trim(),
+            secretPassword: credPassword,
+            recoveryInfo: credRecovery.trim(),
+            extraNotes: credNotes.trim(),
+          }
+        : undefined;
+
+    setSavingListing(true);
+    try {
+      const res = await onSaveProduct(nextProduct, credentialsPayload);
+      if (res.error) {
+        flashError(`Erro ao guardar anúncio: ${res.error}`);
+        return;
+      }
+      if (!games.includes(cleanGame)) {
+        await onAddGame(cleanGame);
+      }
+      flashNotice(editingId ? 'Anúncio actualizado no Supabase!' : 'Novo anúncio publicado!');
+      resetProductForm();
+    } finally {
+      setSavingListing(false);
     }
-    flashNotice(editingId ? 'Listing updated!' : 'New listing added!');
-    resetProductForm();
   };
 
-  const handleAddBanner = (e: React.FormEvent) => {
+  const handleAddBanner = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bannerUrl.trim()) return;
-    onSaveBanner({
-      id: `banner-${Date.now()}`,
-      title: bannerTitle.trim() || 'Promotional Banner',
-      subtitle: bannerSubtitle.trim() || 'OGGAMES Marketplace',
-      imageUrl: bannerUrl.trim(),
-      imagePosition: 'center',
-      overlayGradient:
-        'linear-gradient(90deg, rgba(16,10,40,0.45) 0%, rgba(16,10,40,0) 35%, rgba(16,10,40,0) 65%, rgba(16,10,40,0.45) 100%)',
-      targetCategory: bannerCategory,
-    });
-    setBannerTitle('');
-    setBannerSubtitle('');
-    setBannerUrl('');
-    flashNotice('Banner added to carousel!');
+    setSavingBanner(true);
+    try {
+      const res = await onSaveBanner({
+        id: `banner-${Date.now()}`,
+        title: bannerTitle.trim() || 'Promotional Banner',
+        subtitle: bannerSubtitle.trim() || 'OGGAMES Marketplace',
+        imageUrl: bannerUrl.trim(),
+        imagePosition: 'center',
+        overlayGradient:
+          'linear-gradient(90deg, rgba(16,10,40,0.45) 0%, rgba(16,10,40,0) 35%, rgba(16,10,40,0) 65%, rgba(16,10,40,0.45) 100%)',
+        targetCategory: bannerCategory,
+      });
+      if (res.error) {
+        flashError(`Erro ao guardar banner: ${res.error}`);
+        return;
+      }
+      setBannerTitle('');
+      setBannerSubtitle('');
+      setBannerUrl('');
+      flashNotice('Banner adicionado ao carrossel!');
+    } finally {
+      setSavingBanner(false);
+    }
   };
 
   const eligibleForReviews = products.filter((p) => p.category !== 'accounts');
@@ -252,22 +387,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </span>
             </h1>
             <p className="text-[11.5px] text-[#a59cd2]">
-              Local preview active for {brand.adminEmail} · Saved automatically in browser
+              Acesso protegido por RLS · Sessão admin: {adminEmailActive || brand.adminEmail}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {savedNotice && (
             <span className="px-3 py-1.5 rounded-full bg-[#28c79c]/20 border border-[#28c79c] text-[#5ce8c0] text-[12px] font-semibold animate-reconstruct">
               {savedNotice}
+            </span>
+          )}
+          {errorNotice && (
+            <span className="px-3 py-1.5 rounded-full bg-red-500/20 border border-red-400/60 text-red-100 text-[12px] font-semibold flex items-center gap-1.5 animate-reconstruct">
+              <AlertCircle className="w-3.5 h-3.5" />
+              {errorNotice}
             </span>
           )}
           <button
             type="button"
             onClick={() => {
               onResetAll();
-              flashNotice('Demo defaults restored.');
+              flashNotice('Visual local restaurado.');
             }}
             className="h-9 px-3.5 rounded-[9px] bg-[#2a1936] hover:bg-[#3d214f] border border-[#8e427e] text-[12px] font-semibold text-[#ffd1ec] flex items-center gap-1.5 transition-colors"
           >
@@ -282,6 +423,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         {(
           [
             { key: 'listings', label: `Listings (${products.length})` },
+            { key: 'orders', label: `Pedidos (${orders.length})` },
             { key: 'banners', label: `Hero Banners (${banners.length})` },
             { key: 'brand', label: 'Brand & Logo' },
             { key: 'reviews', label: 'Reviews & Auto-Schedule' },
@@ -416,10 +558,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             </div>
 
-            {/* Image via URL OR Direct File Upload */}
+            {/* Image via URL OR Supabase Storage Upload */}
             <div>
               <label className="block text-[11.5px] font-medium text-[#b9b1e3] mb-1">
-                Product Image (Link URL or Upload)
+                Product Image (Link URL or Upload Supabase Storage)
               </label>
               <div className="flex gap-2">
                 <input
@@ -430,15 +572,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="flex-1 h-9 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12px] text-white outline-none focus:border-[#f5a623]"
                 />
                 <label className="h-9 px-3 rounded-[8px] bg-[#2c225d] hover:bg-[#3a2d7c] border border-[#5a42cc] text-[12px] font-semibold text-white flex items-center gap-1.5 cursor-pointer shrink-0">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Upload</span>
+                  {uploadingField === 'product' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" />
+                  )}
+                  <span>{uploadingField === 'product' ? 'Enviando...' : 'Upload'}</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    disabled={uploadingField !== null}
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
-                      if (f) readFileAsDataUrl(f, setImageUrl);
+                      e.target.value = '';
+                      if (f) {
+                        void handleStorageUpload('product-images', 'product', f, setImageUrl);
+                      }
                     }}
                   />
                 </label>
@@ -581,16 +731,74 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 />
               </label>
             ) : (
-              <p className="text-[11.5px] text-[#9f96d4] bg-[#1b1440] border border-[#32266b] rounded-[8px] px-3 py-2">
-                Accounts are unique single-unit listings — ratings and random comments are strictly disabled.
-              </p>
+              <div className="space-y-2.5 pt-2 border-t border-[#2f2563]">
+                <p className="text-[11.5px] text-[#9f96d4] bg-[#1b1440] border border-[#32266b] rounded-[8px] px-3 py-2">
+                  Accounts are unique single-unit listings — ratings and random comments are strictly disabled.
+                </p>
+
+                {/* Private admin-only credentials stored in account_credentials table */}
+                <div className="p-3 rounded-[10px] bg-[#120d2c] border border-[#f5a623]/45 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[12px] font-bold text-[#f5a623] flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Dados de Acesso (Privado — Só Admin)</span>
+                    </p>
+                    {loadingCreds && <Loader2 className="w-3.5 h-3.5 animate-spin text-[#f5a623]" />}
+                  </div>
+                  <p className="text-[11px] text-[#a59cd2]">
+                    Guardados numa tabela separada protegida por RLS. Nunca são visíveis ao público nem a clientes.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={credLogin}
+                      onChange={(e) => setCredLogin(e.target.value)}
+                      placeholder="E-mail / Login da conta"
+                      className="h-8 px-2.5 rounded-[7px] bg-[#0b0820] border border-[#3e2f87] text-[12px] text-white outline-none focus:border-[#f5a623]"
+                    />
+                    <div className="relative">
+                      <input
+                        type={showCredPassword ? 'text' : 'password'}
+                        value={credPassword}
+                        onChange={(e) => setCredPassword(e.target.value)}
+                        placeholder="Palavra-passe da conta"
+                        className="w-full h-8 pl-2.5 pr-8 rounded-[7px] bg-[#0b0820] border border-[#3e2f87] text-[12px] text-white outline-none focus:border-[#f5a623]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowCredPassword((v) => !v)}
+                        aria-label={showCredPassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[#9b93cc] hover:text-white"
+                      >
+                        {showCredPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={credRecovery}
+                    onChange={(e) => setCredRecovery(e.target.value)}
+                    placeholder="E-mail de recuperação / código 2FA (opcional)"
+                    className="w-full h-8 px-2.5 rounded-[7px] bg-[#0b0820] border border-[#3e2f87] text-[12px] text-white outline-none focus:border-[#f5a623]"
+                  />
+                  <textarea
+                    rows={2}
+                    value={credNotes}
+                    onChange={(e) => setCredNotes(e.target.value)}
+                    placeholder="Notas internas de entrega (só visíveis ao admin)"
+                    className="w-full p-2 rounded-[7px] bg-[#0b0820] border border-[#3e2f87] text-[12px] text-white outline-none focus:border-[#f5a623] resize-none"
+                  />
+                </div>
+              </div>
             )}
 
             <button
               type="submit"
-              className="w-full h-10 rounded-full bg-gradient-to-r from-[#6c44f5] to-[#5630d6] hover:brightness-110 text-white text-[13px] font-bold transition-all"
+              disabled={savingListing || uploadingField !== null}
+              className="w-full h-10 rounded-full bg-gradient-to-r from-[#6c44f5] to-[#5630d6] hover:brightness-110 disabled:opacity-60 text-white text-[13px] font-bold transition-all flex items-center justify-center gap-2"
             >
-              {editingId ? 'Save Changes' : 'Publish Listing'}
+              {savingListing && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>{editingId ? 'Save Changes' : 'Publish Listing'}</span>
             </button>
           </form>
 
@@ -648,7 +856,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    onClick={() => loadProductForEdit(p)}
+                    onClick={() => void loadProductForEdit(p)}
                     className="w-8 h-8 rounded-[7px] bg-[#2a2060] hover:bg-[#623be6] text-white flex items-center justify-center transition-colors"
                     aria-label="Edit listing"
                   >
@@ -656,9 +864,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      onDeleteProduct(p.id);
-                      flashNotice('Listing removed.');
+                    onClick={async () => {
+                      const res = await onDeleteProduct(p.id);
+                      if (res.error) flashError(`Erro ao remover: ${res.error}`);
+                      else flashNotice('Listing removed.');
                     }}
                     className="w-8 h-8 rounded-[7px] bg-[#2f1a36] hover:bg-red-600/80 text-red-200 flex items-center justify-center transition-colors"
                     aria-label="Delete listing"
@@ -669,6 +878,105 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* TAB: ORDERS MANAGEMENT (ADMIN ONLY) */}
+      {tab === 'orders' && (
+        <div className="rounded-[14px] bg-[#161233] border-[1.5px] border-[#4f36c2] p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[16px] font-bold text-white flex items-center gap-2">
+                <Package className="w-4 h-4 text-[#f5a623]" />
+                <span>Gestão de Pedidos ({orders.length})</span>
+              </h2>
+              <p className="text-[12px] text-[#a59cd2]">
+                Todos os pedidos novos entram como <strong>pending</strong>. Apenas admins podem alterar o estado.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={ordersLoading}
+              onClick={() => void onRefreshOrders()}
+              className="h-9 px-3.5 rounded-[8px] bg-[#241b54] hover:bg-[#312573] border border-[#5239c4] text-[12px] font-semibold text-white flex items-center gap-1.5 disabled:opacity-60"
+            >
+              {ordersLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              <span>Actualizar</span>
+            </button>
+          </div>
+
+          {orders.length === 0 ? (
+            <div className="rounded-[10px] bg-[#100c29] border border-[#2f2563] px-4 py-8 text-center text-[13px] text-[#9b93cc]">
+              Ainda não existem pedidos registados na base de dados.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {orders.map((order) => (
+                <div
+                  key={order.id}
+                  className="p-3.5 rounded-[12px] bg-[#1f1848] border border-[#3a2b82] flex flex-col md:flex-row md:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13.5px] font-bold text-white">
+                        {order.orderNumber}
+                      </span>
+                      <span className="text-[11px] text-[#f5a623] font-semibold tabular-nums">
+                        {order.totalAmount} {order.currency}
+                      </span>
+                      <span className="text-[11px] text-[#9b93cc]">
+                        {new Date(order.createdAt).toLocaleString('pt-PT')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#9b93cc] truncate">
+                      Cliente ID: {order.userId}
+                    </p>
+                    {order.items.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {order.items.map((item) => (
+                          <span
+                            key={item.id}
+                            className="text-[11px] px-2 py-0.5 rounded bg-[#140f32] border border-[#352778] text-[#ded8ff]"
+                          >
+                            {item.quantity}x {item.gameSnapshot} · {item.titleSnapshot}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <select
+                      value={order.status}
+                      disabled={updatingOrderId === order.id}
+                      onChange={async (e) => {
+                        const nextStatus = e.target.value as OrderStatus;
+                        setUpdatingOrderId(order.id);
+                        try {
+                          const res = await onUpdateOrderStatus(order.id, nextStatus);
+                          if (res.error) flashError(`Erro ao actualizar pedido: ${res.error}`);
+                          else flashNotice(`Pedido ${order.orderNumber} actualizado.`);
+                        } finally {
+                          setUpdatingOrderId(null);
+                        }
+                      }}
+                      className="h-9 px-3 rounded-[8px] bg-[#0f0b27] border border-[#5239c4] text-[12px] font-semibold text-white outline-none focus:border-[#f5a623] disabled:opacity-60"
+                    >
+                      {ORDER_STATUS_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -697,15 +1005,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="flex-1 h-9 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12px] text-white outline-none focus:border-[#f5a623]"
                 />
                 <label className="h-9 px-3 rounded-[8px] bg-[#2c225d] hover:bg-[#3a2d7c] border border-[#5a42cc] text-[12px] font-semibold text-white flex items-center gap-1.5 cursor-pointer shrink-0">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Upload</span>
+                  {uploadingField === 'banner' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" />
+                  )}
+                  <span>{uploadingField === 'banner' ? 'Enviando...' : 'Upload'}</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    disabled={uploadingField !== null}
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
-                      if (f) readFileAsDataUrl(f, setBannerUrl);
+                      e.target.value = '';
+                      if (f) void handleStorageUpload('banners', 'banner', f, setBannerUrl);
                     }}
                   />
                 </label>
@@ -731,9 +1045,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </select>
             <button
               type="submit"
-              className="w-full h-10 rounded-full bg-gradient-to-r from-[#6c44f5] to-[#5630d6] hover:brightness-110 text-white text-[13px] font-bold"
+              disabled={savingBanner || uploadingField !== null}
+              className="w-full h-10 rounded-full bg-gradient-to-r from-[#6c44f5] to-[#5630d6] hover:brightness-110 disabled:opacity-60 text-white text-[13px] font-bold flex items-center justify-center gap-2"
             >
-              Add Banner Slide
+              {savingBanner && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>Add Banner Slide</span>
             </button>
           </form>
 
@@ -757,9 +1073,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <button
                     type="button"
                     disabled={banners.length <= 1}
-                    onClick={() => {
-                      onDeleteBanner(b.id);
-                      flashNotice('Banner removed.');
+                    onClick={async () => {
+                      const res = await onDeleteBanner(b.id);
+                      if (res.error) flashError(`Erro ao apagar banner: ${res.error}`);
+                      else flashNotice('Banner removed.');
                     }}
                     className="px-3 py-1.5 rounded-[7px] bg-[#301936] hover:bg-red-600/80 disabled:opacity-40 text-red-100 text-[12px] font-semibold flex items-center gap-1"
                   >
@@ -799,15 +1116,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 className="flex-1 h-10 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12.5px] text-white outline-none focus:border-[#f5a623]"
               />
               <label className="h-10 px-3.5 rounded-[8px] bg-[#2c225d] hover:bg-[#3a2d7c] border border-[#5a42cc] text-[12px] font-semibold text-white flex items-center gap-1.5 cursor-pointer shrink-0">
-                <Upload className="w-3.5 h-3.5" />
-                <span>Upload</span>
+                {uploadingField === 'logo' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" />
+                )}
+                <span>{uploadingField === 'logo' ? 'Enviando...' : 'Upload'}</span>
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  disabled={uploadingField !== null}
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
-                    if (f) readFileAsDataUrl(f, (url) => onUpdateBrand({ logoUrl: url }));
+                    e.target.value = '';
+                    if (f) {
+                      void handleStorageUpload('product-images', 'logo', f, (url) => {
+                        void onUpdateBrand({ logoUrl: url });
+                      });
+                    }
                   }}
                 />
               </label>
@@ -822,7 +1149,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 />
                 <button
                   type="button"
-                  onClick={() => onUpdateBrand({ logoUrl: null })}
+                  onClick={() => void onUpdateBrand({ logoUrl: null })}
                   className="text-[12px] text-[#f5a623] hover:underline"
                 >
                   Restore default shield logo
@@ -831,17 +1158,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             )}
           </div>
           <div>
-            <label className="block text-[12px] text-[#c7bff5] mb-1">
-              Reserved Admin Email
-            </label>
-            <input
-              type="email"
-              value={brand.adminEmail}
-              onChange={(e) => onUpdateBrand({ adminEmail: e.target.value })}
-              className="w-full h-10 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[13px] text-white outline-none focus:border-[#f5a623]"
-            />
-            <p className="text-[11px] text-[#968dc9] mt-1">
-              ADM is currently open for testing. Authentication lock can be wired to this email in the next phase.
+            <p className="block text-[12px] text-[#c7bff5] mb-1.5">
+              E-mails de Administrador Autorizados (só leitura)
+            </p>
+            <div className="space-y-1.5">
+              {ADMIN_EMAILS.map((email) => (
+                <div
+                  key={email}
+                  className="h-9 px-3 rounded-[8px] bg-[#0f0b27] border border-[#3a2b82] text-[12.5px] text-[#f5a623] font-semibold flex items-center justify-between"
+                >
+                  <span>{email}</span>
+                  <span className="text-[10.5px] text-[#28c79c] font-semibold">Admin</span>
+                </div>
+              ))}
+            </div>
+            <p className="text-[11px] text-[#968dc9] mt-1.5">
+              Protegidos directamente na base de dados (tabela <code>admin_emails</code> e políticas RLS).
             </p>
           </div>
         </div>
@@ -941,13 +1273,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <input
                       type="checkbox"
                       checked={Boolean(p.allowRandomReviews)}
-                      onChange={() => {
-                        onToggleProductRandomReviews(p.id);
-                        flashNotice(
-                          p.allowRandomReviews
-                            ? `Random comments disabled for ${p.game}.`
-                            : `Random comments enabled for ${p.game}.`
-                        );
+                      onChange={async () => {
+                        const res = await onToggleProductRandomReviews(p.id);
+                        if (res.error) flashError(res.error);
+                        else
+                          flashNotice(
+                            p.allowRandomReviews
+                              ? `Random comments disabled for ${p.game}.`
+                              : `Random comments enabled for ${p.game}.`
+                          );
                       }}
                       className="w-4 h-4 accent-[#28c79c] shrink-0"
                     />
@@ -1026,7 +1360,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => onDeleteCommunityReview(r.id)}
+                  onClick={async () => {
+                    const res = await onDeleteCommunityReview(r.id);
+                    if (res.error) flashError(res.error);
+                  }}
                   className="p-1.5 rounded hover:bg-red-500/20 text-[#9c93ce] hover:text-red-300 shrink-0"
                   aria-label="Delete review"
                 >
@@ -1043,11 +1380,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         <div className="max-w-xl rounded-[14px] bg-[#161233] border-[1.5px] border-[#4f36c2] p-5 space-y-4">
           <h2 className="text-[15px] font-bold text-white">Games Catalog</h2>
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
               const g = newGameInput.trim().toUpperCase();
               if (!g) return;
-              onAddGame(g);
+              const res = await onAddGame(g);
+              if (res.error) {
+                flashError(`Erro ao adicionar jogo: ${res.error}`);
+                return;
+              }
               setNewGameInput('');
               flashNotice(`Added ${g}`);
             }}
@@ -1076,7 +1417,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <span>{g}</span>
                 <button
                   type="button"
-                  onClick={() => onRemoveGame(g)}
+                  onClick={async () => {
+                    const res = await onRemoveGame(g);
+                    if (res.error) flashError(`Erro ao remover jogo: ${res.error}`);
+                  }}
                   className="text-[#a89fd9] hover:text-red-300"
                   aria-label={`Remove ${g}`}
                 >
