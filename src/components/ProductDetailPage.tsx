@@ -1,20 +1,27 @@
 import React, { useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   BadgeCheck,
   Clock,
   Heart,
+  Loader2,
+  Minus,
+  Plus,
   Send,
   ShieldCheck,
   ShoppingBag,
   Star,
   Zap,
 } from 'lucide-react';
+import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import type { FeatureBarTone, MarketplaceProduct, ProductReview } from '../types/marketplace';
 
 interface ProductDetailPageProps {
   product: MarketplaceProduct;
   isFavorited: boolean;
+  isAuthenticated: boolean;
+  onRequireAuth: () => void;
   onBack: () => void;
   onToggleFavorite: (id: string) => void;
   onAddReview: (productId: string, review: Omit<ProductReview, 'id' | 'createdAt'>) => void;
@@ -32,6 +39,8 @@ const BAR_STYLES: Record<FeatureBarTone, string> = {
 export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   product,
   isFavorited,
+  isAuthenticated,
+  onRequireAuth,
   onBack,
   onToggleFavorite,
   onAddReview,
@@ -40,10 +49,74 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
 }) => {
   const [comment, setComment] = useState('');
   const [rating, setRating] = useState(5);
+  const [quantity, setQuantity] = useState(1);
+  const [checkoutLoading, setCheckoutLoading] = useState(false);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
-  // Strict rule: unique Accounts NEVER display ratings or comments
+  // Strict rule: unique Accounts NEVER display ratings or comments and are single-unit
   const isAccount = product.category === 'accounts';
   const showReviews = !isAccount && product.showRating;
+  const effectiveQty = isAccount ? 1 : quantity;
+  const totalAmount = Number((product.price * effectiveQty).toFixed(2));
+
+  const handleCheckout = async () => {
+    setCheckoutError(null);
+
+    if (!isAuthenticated) {
+      onRequireAuth();
+      return;
+    }
+
+    if (!supabase || !isSupabaseConfigured) {
+      setCheckoutError('Ligação ao Supabase indisponível neste ambiente.');
+      return;
+    }
+
+    setCheckoutLoading(true);
+    try {
+      const { data, error } = await supabase.functions.invoke<{
+        url?: string;
+        error?: string;
+      }>('criar-checkout', {
+        body: {
+          productId: product.id,
+          quantity: effectiveQty,
+          returnOrigin: window.location.origin,
+        },
+      });
+
+      if (error) {
+        let serverMessage = 'Não foi possível iniciar o pagamento.';
+        const ctx = (error as { context?: Response }).context;
+        if (ctx && typeof ctx.json === 'function') {
+          const payload = (await ctx.json().catch(() => null)) as { error?: string } | null;
+          if (payload?.error) serverMessage = payload.error;
+        } else if (error.message) {
+          serverMessage = error.message;
+        }
+        setCheckoutError(serverMessage);
+        return;
+      }
+
+      if (data?.error) {
+        setCheckoutError(data.error);
+        return;
+      }
+
+      const hostedUrl = data?.url;
+      if (typeof hostedUrl !== 'string' || !hostedUrl.startsWith('https://')) {
+        setCheckoutError('A Railbed não devolveu um endereço de pagamento seguro.');
+        return;
+      }
+
+      window.location.assign(hostedUrl);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro inesperado ao iniciar o checkout.';
+      setCheckoutError(msg);
+    } finally {
+      setCheckoutLoading(false);
+    }
+  };
 
   const handleSubmitReview = (e: React.FormEvent) => {
     e.preventDefault();
@@ -349,26 +422,73 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
             </div>
           </section>
 
-          {/* Bottom Purchase Action Bar — checkout disabled per current phase */}
+          {/* Bottom Purchase Action Bar — Railbed Hosted Checkout */}
           <div className="mt-5 pt-5 border-t border-[#3b2c82]">
+            {checkoutError && (
+              <div
+                role="alert"
+                className="mb-4 px-4 py-3 rounded-[10px] bg-[#3b152a] border border-[#e84a7f]/60 text-[12.5px] text-[#ffd4e3] flex items-start gap-2.5"
+              >
+                <AlertCircle className="w-4 h-4 text-[#ff6f9e] shrink-0 mt-0.5" />
+                <span>{checkoutError}</span>
+              </div>
+            )}
+
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <p className="text-[12px] text-[#b4addb]">
-                  Checkout online disponível em breve · Resposta média: {product.responseTime}
-                </p>
-                <p className="text-[22px] font-extrabold text-white tabular-nums mt-0.5">
-                  {product.price} {product.currency}
-                </p>
+              <div className="flex flex-wrap items-center gap-4">
+                <div>
+                  <p className="text-[12px] text-[#b4addb]">
+                    Pagamento seguro via Railbed (USD) · Resposta média: {product.responseTime}
+                  </p>
+                  <p className="text-[22px] font-extrabold text-white tabular-nums mt-0.5">
+                    {totalAmount.toFixed(2)} USD
+                  </p>
+                </div>
+
+                {!isAccount && (
+                  <div className="flex items-center gap-1.5 rounded-full bg-[#1f184a] border border-[#4a36a3] p-1">
+                    <button
+                      type="button"
+                      onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                      disabled={checkoutLoading || quantity <= 1}
+                      aria-label="Diminuir quantidade"
+                      className="w-7 h-7 rounded-full flex items-center justify-center text-white hover:bg-[#312673] disabled:opacity-40 transition-colors"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="min-w-[26px] text-center text-[13px] font-bold text-white tabular-nums">
+                      {quantity}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setQuantity((q) => Math.min(100, q + 1))}
+                      disabled={checkoutLoading || quantity >= 100}
+                      aria-label="Aumentar quantidade"
+                      className="w-7 h-7 rounded-full flex items-center justify-center text-white hover:bg-[#312673] disabled:opacity-40 transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
 
               <button
                 type="button"
-                disabled
-                aria-disabled="true"
-                className="h-12 px-8 rounded-full text-[15px] font-bold flex items-center justify-center gap-2 shrink-0 bg-[#2b2163] border border-[#5a42cc]/70 text-[#e6e0ff]/85 cursor-not-allowed shadow-lg"
+                onClick={() => void handleCheckout()}
+                disabled={checkoutLoading}
+                className="h-12 px-8 rounded-full text-[15px] font-bold flex items-center justify-center gap-2 shrink-0 bg-gradient-to-r from-[#f39b08] to-[#f9b92f] hover:from-[#ffa81a] hover:to-[#ffc648] text-white cursor-pointer shadow-[0_10px_24px_rgba(245,166,35,0.28)] active:scale-[0.98] disabled:opacity-70 disabled:cursor-wait transition-all"
               >
-                <ShoppingBag className="w-5 h-5 text-[#f5a623]" />
-                <span>Pagamentos em breve</span>
+                {checkoutLoading ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    <span>A abrir checkout...</span>
+                  </>
+                ) : (
+                  <>
+                    <ShoppingBag className="w-5 h-5" />
+                    <span>{isAuthenticated ? 'Comprar agora' : 'Entrar para comprar'}</span>
+                  </>
+                )}
               </button>
             </div>
           </div>

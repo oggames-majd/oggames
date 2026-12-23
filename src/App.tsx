@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, Clock, X, XCircle } from 'lucide-react';
 import { TopNavigation } from './components/TopNavigation';
 import { HeroBanner } from './components/HeroBanner';
 import { FeaturedProductsHeader } from './components/FeaturedProductsHeader';
@@ -199,7 +200,39 @@ export default function App() {
   const [detailProductId, setDetailProductId] = useState<string | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
 
+  // Return notice after Railbed hosted checkout (?pedido=<uuid>&payment=pay_...)
+  // NEVER marks an order as paid from URL parameters — always reads real status from DB.
+  const [checkoutReturnOrderId, setCheckoutReturnOrderId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const pedido = params.get('pedido')?.trim() ?? '';
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pedido)
+      ? pedido
+      : null;
+  });
+
   const isAuthenticated = Boolean(authUserId);
+
+  const returnedOrder = useMemo(() => {
+    if (!checkoutReturnOrderId) return null;
+    return myOrders.find((o) => o.id === checkoutReturnOrderId) ?? null;
+  }, [checkoutReturnOrderId, myOrders]);
+
+  const dismissCheckoutReturn = useCallback(() => {
+    setCheckoutReturnOrderId(null);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('pedido');
+      url.searchParams.delete('payment');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, []);
+
+  const refreshMyOrdersNow = useCallback(async () => {
+    if (!authUserId || !isSupabaseConfigured) return;
+    const refreshed = await fetchMyOrders(authUserId);
+    setMyOrders(refreshed);
+  }, [authUserId]);
 
   const refreshAdminOrders = useCallback(async () => {
     if (!isSupabaseConfigured) return;
@@ -716,6 +749,81 @@ export default function App() {
         availableGamesByCategory={availableGamesByCategory}
       />
 
+      {checkoutReturnOrderId && (
+        <div className="w-full max-w-[1220px] mx-auto px-3.5 sm:px-5 lg:px-6 pt-4">
+          <div
+            role="status"
+            className={`rounded-[12px] border px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
+              returnedOrder?.status === 'paid' || returnedOrder?.status === 'delivered'
+                ? 'bg-[#102d2a] border-[#28c79c]/60 text-[#d4fff2]'
+                : returnedOrder?.status === 'cancelled' || returnedOrder?.status === 'refunded'
+                  ? 'bg-[#361528] border-[#e84a7f]/60 text-[#ffd6e4]'
+                  : 'bg-[#1f184a] border-[#f5a623]/60 text-[#f5ecd7]'
+            }`}
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              {returnedOrder?.status === 'paid' || returnedOrder?.status === 'delivered' ? (
+                <CheckCircle2 className="w-5 h-5 text-[#28c79c] shrink-0 mt-0.5" />
+              ) : returnedOrder?.status === 'cancelled' || returnedOrder?.status === 'refunded' ? (
+                <XCircle className="w-5 h-5 text-[#ff6f9e] shrink-0 mt-0.5" />
+              ) : (
+                <Clock className="w-5 h-5 text-[#f5a623] shrink-0 mt-0.5" />
+              )}
+              <div className="text-[13px] leading-snug">
+                {returnedOrder?.status === 'paid' || returnedOrder?.status === 'delivered' ? (
+                  <p>
+                    <strong className="font-bold">Pagamento confirmado!</strong> Pedido{' '}
+                    <span className="font-semibold">{returnedOrder.orderNumber}</span> está pago e
+                    em preparação.
+                  </p>
+                ) : returnedOrder?.status === 'cancelled' || returnedOrder?.status === 'refunded' ? (
+                  <p>
+                    <strong className="font-bold">Pagamento não concluído.</strong> O pedido{' '}
+                    <span className="font-semibold">{returnedOrder.orderNumber}</span> está como{' '}
+                    {returnedOrder.status}.
+                  </p>
+                ) : (
+                  <p>
+                    <strong className="font-bold">Pedido recebido!</strong>{' '}
+                    {returnedOrder ? (
+                      <>
+                        O pedido <span className="font-semibold">{returnedOrder.orderNumber}</span>{' '}
+                        está <strong>pendente</strong> enquanto aguardamos a confirmação segura do
+                        pagamento.
+                      </>
+                    ) : isAuthenticated ? (
+                      'Aguardando confirmação segura do pagamento pela Railbed.'
+                    ) : (
+                      'Inicie sessão para acompanhar o estado do seu pedido.'
+                    )}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {isAuthenticated && (!returnedOrder || returnedOrder.status === 'pending') && (
+                <button
+                  type="button"
+                  onClick={() => void refreshMyOrdersNow()}
+                  className="h-8 px-3 rounded-[8px] bg-white/10 hover:bg-white/20 text-[12px] font-semibold text-white transition-colors"
+                >
+                  Actualizar estado
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={dismissCheckoutReturn}
+                aria-label="Fechar aviso do pedido"
+                className="w-8 h-8 rounded-[8px] hover:bg-white/10 flex items-center justify-center text-white/80 hover:text-white transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {isAdminOpen && isAdmin ? (
         <main className="flex-1">
           <AdminPanel
@@ -790,6 +898,8 @@ export default function App() {
           <ProductDetailPage
             product={activeDetailProduct}
             isFavorited={favoriteIds.has(activeDetailProduct.id)}
+            isAuthenticated={isAuthenticated}
+            onRequireAuth={() => setAuthModalOpen(true)}
             onBack={() => setDetailProductId(null)}
             onToggleFavorite={handleToggleFavorite}
             onAddReview={handleAddProductReview}
