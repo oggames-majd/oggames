@@ -1,6 +1,6 @@
-// Supabase Edge Function: criar-checkout
+// Supabase Edge Function: criar-checkout (MODO REAL / LIVE)
 // Segredos necessários no Supabase (Project Settings -> Edge Functions -> Secrets):
-//   - RAILBED_SECRET_KEY (obrigatório; chave secreta da Railbed: rk_test_... ou rk_live_...)
+//   - RAILBED_SECRET_KEY (obrigatório; chave LIVE da Railbed: rb_live_...)
 //   (SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY são injectados automaticamente pelo Supabase)
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
@@ -9,8 +9,34 @@ const RAILBED_API_BASE = 'https://pay.railbed.io/v1';
 const PRODUCTION_SITE_URL = 'https://oggames.shop';
 const PAYMENT_ID_PATTERN = /^pay_[a-zA-Z0-9_-]{6,80}$/;
 
+function isPublicLiveOrigin(origin: string | null | undefined): boolean {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.lan') ||
+      host.endsWith('.test')
+    ) {
+      return false;
+    }
+    if (host === 'oggames.shop' || host === 'www.oggames.shop') return true;
+    if (host.endsWith('.run.app') || host.endsWith('.pages.dev')) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function getCorsHeaders(origin: string | null): Record<string, string> {
-  const allowedOrigin = isAllowedOrigin(origin) ? origin! : PRODUCTION_SITE_URL;
+  const allowedOrigin = isAllowedCorsOrigin(origin) ? origin! : PRODUCTION_SITE_URL;
   return {
     'Access-Control-Allow-Origin': allowedOrigin,
     'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -19,7 +45,7 @@ function getCorsHeaders(origin: string | null): Record<string, string> {
   };
 }
 
-function isAllowedOrigin(origin: string | null | undefined): boolean {
+function isAllowedCorsOrigin(origin: string | null | undefined): boolean {
   if (!origin) return false;
   try {
     const parsed = new URL(origin);
@@ -63,11 +89,24 @@ function isSafeHostedCheckoutUrl(raw: unknown): raw is string {
 
 function extractRailbedError(payload: Record<string, unknown>): string {
   const err = payload.error;
-  if (typeof err === 'string' && err.trim()) return err.trim();
-  if (err && typeof err === 'object' && 'message' in err) {
+  if (err && typeof err === 'object') {
+    const code = (err as { code?: unknown }).code;
+    if (code === 'no_payout_wallet') {
+      return 'Adiciona primeiro uma carteira de recebimento (payout wallet) no painel da Railbed em modo Live.';
+    }
+    if (code === 'commerce_paused') {
+      return 'Os pagamentos estão temporariamente pausados na conta Railbed.';
+    }
+    if (code === 'merchant_read_only') {
+      return 'A conta Railbed está em modo de leitura e não pode aceitar pagamentos.';
+    }
+    if (code === 'below_minimum') {
+      return 'O valor do produto está abaixo do mínimo aceite pelos processadores de cartão.';
+    }
     const msg = (err as { message?: unknown }).message;
     if (typeof msg === 'string' && msg.trim()) return msg.trim();
   }
+  if (typeof err === 'string' && err.trim()) return err.trim();
   if (typeof payload.message === 'string' && payload.message.trim()) {
     return payload.message.trim();
   }
@@ -104,6 +143,16 @@ Deno.serve(async (req: Request) => {
     return new Response(
       JSON.stringify({
         error: 'O segredo RAILBED_SECRET_KEY ainda não foi configurado no Supabase.',
+      }),
+      { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    );
+  }
+
+  // Modo real obrigatório: aceita apenas chaves Live (rb_live_...)
+  if (!railbedSecretKey.startsWith('rb_live_')) {
+    return new Response(
+      JSON.stringify({
+        error: 'Configuração inválida: RAILBED_SECRET_KEY tem de ser uma chave LIVE (rb_live_...).',
       }),
       { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
@@ -249,12 +298,12 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  // Garante origin seguro para o success_url (sempre https://oggames.shop em produção)
+  // Em modo Live a Railbed exige URLs públicos https:// (nunca localhost/http)
   const requestedOrigin =
     typeof body.returnOrigin === 'string' ? body.returnOrigin.trim() : '';
-  const returnOrigin = isAllowedOrigin(requestedOrigin)
+  const returnOrigin = isPublicLiveOrigin(requestedOrigin)
     ? requestedOrigin.replace(/\/+$/, '')
-    : isAllowedOrigin(origin)
+    : isPublicLiveOrigin(origin)
       ? origin!.replace(/\/+$/, '')
       : PRODUCTION_SITE_URL;
 
@@ -326,13 +375,17 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  if (!PAYMENT_ID_PATTERN.test(paymentId) || !isSafeHostedCheckoutUrl(checkoutUrl)) {
+  if (
+    !PAYMENT_ID_PATTERN.test(paymentId) ||
+    !isSafeHostedCheckoutUrl(checkoutUrl) ||
+    railbedPayload.livemode !== true
+  ) {
     await supabaseAdmin
       .from('orders')
       .update({ status: 'cancelled', payment_status: 'failed' })
       .eq('id', order.id);
     return new Response(
-      JSON.stringify({ error: 'Resposta inválida da Railbed ao gerar o link de pagamento.' }),
+      JSON.stringify({ error: 'Resposta inválida da Railbed ao gerar o link de pagamento real.' }),
       { status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   }

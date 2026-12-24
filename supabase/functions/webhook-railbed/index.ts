@@ -16,6 +16,7 @@ interface RailbedWebhookEvent {
   data?: {
     payment?: {
       id?: string;
+      mode?: string;
       status?: string;
       amount?: string | number;
       currency?: string;
@@ -149,12 +150,20 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  // Evento de teste "ping" do painel da Railbed
+  // Evento de teste "ping" do painel da Railbed (valida URL + assinatura)
   if (eventType === 'ping') {
     return new Response(JSON.stringify({ ok: true, pong: true }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     });
+  }
+
+  // Modo real obrigatório: rejeita eventos de modo Test para nunca marcar pedidos reais como pagos
+  if (event.livemode !== true) {
+    return new Response(
+      JSON.stringify({ error: 'Apenas eventos de modo Live são aceites em produção.' }),
+      { status: 400, headers: { 'Content-Type': 'application/json' } }
+    );
   }
 
   let mappedStatus: 'succeeded' | 'failed' | null = null;
@@ -181,9 +190,17 @@ Deno.serve(async (req: Request) => {
   const currency = typeof payment?.currency === 'string' ? payment.currency.trim().toUpperCase() : '';
   const orderId = resolveOrderUuid(payment?.reference, payment?.metadata);
 
-  if (!paymentId || !orderId || !Number.isFinite(amountNum) || amountNum <= 0 || !currency) {
+  if (
+    !paymentId ||
+    !orderId ||
+    !Number.isFinite(amountNum) ||
+    amountNum <= 0 ||
+    !currency ||
+    (payment?.mode && payment.mode !== 'live') ||
+    (eventType === 'payment.paid' && payment?.status !== 'paid')
+  ) {
     return new Response(
-      JSON.stringify({ error: 'Dados do pagamento incompletos no webhook.' }),
+      JSON.stringify({ error: 'Dados do pagamento incompletos ou inválidos no webhook.' }),
       { status: 400, headers: { 'Content-Type': 'application/json' } }
     );
   }
