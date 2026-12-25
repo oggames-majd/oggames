@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Clock, X, XCircle } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, Clock, MessageCircle, X, XCircle } from 'lucide-react';
 import { TopNavigation } from './components/TopNavigation';
 import { HeroBanner } from './components/HeroBanner';
 import { FeaturedProductsHeader } from './components/FeaturedProductsHeader';
@@ -12,6 +12,14 @@ import { ProfileModal } from './components/ProfileModal';
 import { CategoryStrip } from './components/CategoryStrip';
 import { AdminPanel } from './components/AdminPanel';
 import { AuthModal } from './components/AuthModal';
+import { PostPurchaseModal } from './components/PostPurchaseModal';
+import {
+  clearAuthReturnState,
+  getProductPath,
+  parseProductIdFromLocation,
+  peekAuthReturnState,
+  saveAuthReturnState,
+} from './lib/safeUrl';
 import {
   INITIAL_BANNER_SLIDES,
   INITIAL_BRAND_SETTINGS,
@@ -86,6 +94,66 @@ function fuzzyMatches(query: string, text: string): boolean {
     if (diff <= 2) return true;
   }
   return false;
+}
+
+const EXTRAS_STORAGE_KEY = 'oggames_ui_extras_v1';
+
+interface UiExtrasCache {
+  brand?: Partial<Pick<BrandSettings, 'twitterUrl' | 'defaultWhatsappUrl' | 'defaultTelegramUrl' | 'supportNote'>>;
+  banners?: Record<string, Pick<BannerSlide, 'slot' | 'targetCategories' | 'targetGames'>>;
+  products?: Record<string, Pick<MarketplaceProduct, 'whatsappUrl' | 'telegramUrl' | 'warrantyLabel' | 'importantNote' | 'isSold'>>;
+}
+
+function loadUiExtras(): UiExtrasCache {
+  try {
+    const raw = window.localStorage.getItem(EXTRAS_STORAGE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as UiExtrasCache;
+  } catch {
+    return {};
+  }
+}
+
+function saveUiExtras(next: UiExtrasCache): void {
+  try {
+    window.localStorage.setItem(EXTRAS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function mergeProductExtras(list: MarketplaceProduct[], extras?: UiExtrasCache['products']): MarketplaceProduct[] {
+  if (!extras) return list;
+  return list.map((p) => {
+    const e = extras[p.id];
+    if (!e) return p;
+    return {
+      ...p,
+      whatsappUrl: p.whatsappUrl || e.whatsappUrl,
+      telegramUrl: p.telegramUrl || e.telegramUrl,
+      warrantyLabel: p.warrantyLabel || e.warrantyLabel,
+      importantNote: p.importantNote || e.importantNote,
+      isSold: typeof p.isSold === 'boolean' && p.isSold ? true : Boolean(e.isSold),
+    };
+  });
+}
+
+function mergeBannerExtras(list: BannerSlide[], extras?: UiExtrasCache['banners']): BannerSlide[] {
+  if (!extras) return list;
+  return list.map((b) => {
+    const e = extras[b.id];
+    if (!e) return b;
+    return {
+      ...b,
+      slot: b.slot || e.slot,
+      targetCategories:
+        b.targetCategories && b.targetCategories.length > 0
+          ? b.targetCategories
+          : e.targetCategories,
+      targetGames:
+        b.targetGames && b.targetGames.length > 0 ? b.targetGames : e.targetGames,
+    };
+  });
 }
 
 function normalizeProducts(list: MarketplaceProduct[]): MarketplaceProduct[] {
@@ -196,9 +264,43 @@ export default function App() {
   const [adminOrders, setAdminOrders] = useState<MarketplaceOrder[]>([]);
   const [adminOrdersLoading, setAdminOrdersLoading] = useState(false);
 
-  // Clicking any listing opens its dedicated sales page (never mutates spotlight!)
-  const [detailProductId, setDetailProductId] = useState<string | null>(null);
+  // Clicking any listing opens its dedicated sales page (/produto/<id>)
+  const [detailProductId, setDetailProductId] = useState<string | null>(() =>
+    parseProductIdFromLocation()
+  );
   const [profileOpen, setProfileOpen] = useState(false);
+  const [postPurchaseOrder, setPostPurchaseOrder] = useState<MarketplaceOrder | null>(null);
+  const shownPostPurchaseIdsRef = useRef<Set<string>>(new Set());
+
+  const navigateToProduct = useCallback((productId: string | null, replace = false) => {
+    setDetailProductId(productId);
+    if (typeof window === 'undefined') return;
+    const targetPath = productId ? getProductPath(productId) : '/';
+    const currentPath = window.location.pathname;
+    if (currentPath === targetPath && (!productId || !window.location.search.includes('produto='))) {
+      return;
+    }
+    const url = new URL(window.location.href);
+    url.pathname = targetPath;
+    if (productId) {
+      url.searchParams.delete('produto');
+    }
+    const nextHref = `${url.pathname}${url.search}${url.hash}`;
+    if (replace) {
+      window.history.replaceState({ productId }, '', nextHref);
+    } else {
+      window.history.pushState({ productId }, '', nextHref);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      setDetailProductId(parseProductIdFromLocation());
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   // Return notice after Railbed hosted checkout (?pedido=<uuid>&payment=pay_...)
   // NEVER marks an order as paid from URL parameters — always reads real status from DB.
@@ -217,6 +319,15 @@ export default function App() {
     if (!checkoutReturnOrderId) return null;
     return myOrders.find((o) => o.id === checkoutReturnOrderId) ?? null;
   }, [checkoutReturnOrderId, myOrders]);
+
+  // Automatically open WhatsApp / Telegram delivery pop-up once per confirmed paid/delivered return order
+  useEffect(() => {
+    if (!returnedOrder) return;
+    if (returnedOrder.status !== 'paid' && returnedOrder.status !== 'delivered') return;
+    if (shownPostPurchaseIdsRef.current.has(returnedOrder.id)) return;
+    shownPostPurchaseIdsRef.current.add(returnedOrder.id);
+    setPostPurchaseOrder(returnedOrder);
+  }, [returnedOrder]);
 
   const dismissCheckoutReturn = useCallback(() => {
     setCheckoutReturnOrderId(null);
@@ -299,8 +410,16 @@ export default function App() {
       if (adminFlag) {
         void refreshAdminOrders();
       }
+
+      // Resume product page after login / Google OAuth redirect
+      const pendingReturn = peekAuthReturnState();
+      if (pendingReturn?.productId) {
+        setAuthModalOpen(false);
+        navigateToProduct(pendingReturn.productId, true);
+        clearAuthReturnState();
+      }
     },
-    [refreshAdminOrders]
+    [refreshAdminOrders, navigateToProduct]
   );
 
   // Listen to Supabase Auth session & OAuth redirects
@@ -357,16 +476,29 @@ export default function App() {
     }
   }, [products, banners, games, brand, communityReviews, favoriteIds, reviewSchedule]);
 
-  // Hydrate live public catalog from Supabase
+  // Hydrate live public catalog from Supabase (safely merging local optional UI extras if SQL migration wasn't run yet)
   useEffect(() => {
     if (!isSupabaseConfigured) return;
     let active = true;
     fetchSupabaseStoreData().then((data) => {
       if (!active) return;
-      if (data.products) setProducts(normalizeProducts(data.products));
-      if (data.banners) setBanners(data.banners);
+      const extras = loadUiExtras();
+      if (data.products) {
+        setProducts(normalizeProducts(mergeProductExtras(data.products, extras.products)));
+      }
+      if (data.banners) {
+        setBanners(mergeBannerExtras(data.banners, extras.banners));
+      }
       if (data.games) setGames(data.games);
-      if (data.brand) setBrand(data.brand);
+      if (data.brand) {
+        setBrand({
+          ...data.brand,
+          twitterUrl: data.brand.twitterUrl || extras.brand?.twitterUrl,
+          defaultWhatsappUrl: data.brand.defaultWhatsappUrl || extras.brand?.defaultWhatsappUrl,
+          defaultTelegramUrl: data.brand.defaultTelegramUrl || extras.brand?.defaultTelegramUrl,
+          supportNote: data.brand.supportNote || extras.brand?.supportNote,
+        });
+      }
       if (data.communityReviews) setCommunityReviews(data.communityReviews);
     });
     return () => {
@@ -417,7 +549,7 @@ export default function App() {
 
   const handleSelectCategory = (cat: CategoryKey, game?: string) => {
     setIsAdminOpen(false);
-    setDetailProductId(null);
+    navigateToProduct(null);
     setActiveCategory(cat);
     setActiveTab('products');
     setCategorySearch('');
@@ -425,9 +557,32 @@ export default function App() {
   };
 
   const handleSelectGame = (game: string) => {
-    setDetailProductId(null);
+    navigateToProduct(null);
     setSelectedGame(game);
   };
+
+  // Auto-hide sold accounts from the storefront shelf (they stay visible inside Admin Studio)
+  const soldAccountIds = useMemo(() => {
+    const ids = new Set<string>();
+    const combined = [...myOrders, ...adminOrders];
+    for (const order of combined) {
+      if (order.status !== 'paid' && order.status !== 'delivered') continue;
+      for (const item of order.items) {
+        if (item.categorySnapshot === 'accounts' && item.productId) {
+          ids.add(item.productId);
+        }
+      }
+    }
+    return ids;
+  }, [myOrders, adminOrders]);
+
+  const availableProducts = useMemo(
+    () =>
+      products.filter(
+        (p) => !(p.category === 'accounts' && (Boolean(p.isSold) || soldAccountIds.has(p.id)))
+      ),
+    [products, soldAccountIds]
+  );
 
   const availableGamesByCategory = useMemo(() => {
     const map: Record<Exclude<CategoryKey, 'home'>, string[]> = {
@@ -437,13 +592,13 @@ export default function App() {
       coins: [],
       giftcards: [],
     };
-    for (const p of products) {
+    for (const p of availableProducts) {
       if (!map[p.category].includes(p.game)) {
         map[p.category].push(p.game);
       }
     }
     return map;
-  }, [products]);
+  }, [availableProducts]);
 
   const dropdownGames = useMemo(() => {
     const base =
@@ -462,41 +617,41 @@ export default function App() {
   const activeSpotlightProduct = useMemo(() => {
     if (selectedGame !== 'All Games') {
       const gameBest =
-        products.find(
+        availableProducts.find(
           (p) =>
             p.isGameSpotlight &&
             p.game.toUpperCase() === selectedGame.toUpperCase() &&
             (activeCategory === 'home' || p.category === activeCategory)
         ) ||
-        products.find(
+        availableProducts.find(
           (p) =>
             p.game.toUpperCase() === selectedGame.toUpperCase() &&
             (activeCategory === 'home' || p.category === activeCategory)
         ) ||
-        products.find(
+        availableProducts.find(
           (p) => p.isGameSpotlight && p.game.toUpperCase() === selectedGame.toUpperCase()
         ) ||
-        products.find((p) => p.game.toUpperCase() === selectedGame.toUpperCase());
+        availableProducts.find((p) => p.game.toUpperCase() === selectedGame.toUpperCase());
       if (gameBest) return gameBest;
     }
 
     if (activeCategory !== 'home') {
       const catBest =
-        products.find((p) => p.category === activeCategory && p.isGameSpotlight) ||
-        products.find((p) => p.category === activeCategory);
+        availableProducts.find((p) => p.category === activeCategory && p.isGameSpotlight) ||
+        availableProducts.find((p) => p.category === activeCategory);
       if (catBest) return catBest;
     }
 
     return (
-      products.find((p) => p.isHomeSpotlight) ||
-      products[0] ||
+      availableProducts.find((p) => p.isHomeSpotlight) ||
+      availableProducts[0] ||
       INITIAL_FEATURED_HIGHLIGHT
     );
-  }, [products, activeCategory, selectedGame]);
+  }, [availableProducts, activeCategory, selectedGame]);
 
   // Filtered products ALWAYS keep the active featured/spotlight product pinned FIRST!
   const filteredProducts = useMemo(() => {
-    const list = products.filter((p) => {
+    const list = availableProducts.filter((p) => {
       const catOk = activeCategory === 'home' || p.category === activeCategory;
       const gameOk =
         selectedGame === 'All Games' ||
@@ -518,7 +673,7 @@ export default function App() {
       if (sortBy === 'popular') return b.likes - a.likes;
       return b.id.localeCompare(a.id);
     });
-  }, [products, activeCategory, selectedGame, categorySearch, sortBy, activeSpotlightProduct.id]);
+  }, [availableProducts, activeCategory, selectedGame, categorySearch, sortBy, activeSpotlightProduct.id]);
 
   const handleToggleFavorite = (id: string) => {
     setFavoriteIds((prev) => {
@@ -611,6 +766,21 @@ export default function App() {
       if (credRes.error) return credRes;
     }
 
+    const extras = loadUiExtras();
+    saveUiExtras({
+      ...extras,
+      products: {
+        ...(extras.products || {}),
+        [saved.id]: {
+          whatsappUrl: saved.whatsappUrl,
+          telegramUrl: saved.telegramUrl,
+          warrantyLabel: saved.warrantyLabel,
+          importantNote: saved.importantNote,
+          isSold: saved.isSold,
+        },
+      },
+    });
+
     setProducts((prev) => {
       let next = prev.map((p) => {
         if (saved.isHomeSpotlight && p.id !== saved.id) {
@@ -694,12 +864,13 @@ export default function App() {
 
   const handleOpenProductPage = (product: MarketplaceProduct) => {
     setIsAdminOpen(false);
-    setDetailProductId(product.id);
+    navigateToProduct(product.id);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleResetAll = () => {
     window.localStorage.removeItem(STORAGE_KEY);
+    window.localStorage.removeItem(EXTRAS_STORAGE_KEY);
     setProducts(INITIAL_PRODUCTS);
     setBanners(INITIAL_BANNER_SLIDES);
     setGames(INITIAL_GAMES);
@@ -709,13 +880,28 @@ export default function App() {
     setReviewSchedule(INITIAL_REVIEW_SCHEDULE);
     setActiveCategory('home');
     setSelectedGame('All Games');
-    setDetailProductId(null);
+    navigateToProduct(null, true);
   };
 
   const activeDetailProduct = useMemo(() => {
     if (!detailProductId) return null;
-    return products.find((p) => p.id === detailProductId) || null;
-  }, [detailProductId, products]);
+    const found = products.find((p) => p.id === detailProductId) || null;
+    if (!found) return null;
+    if (found.category === 'accounts' && soldAccountIds.has(found.id) && !found.isSold) {
+      return { ...found, isSold: true };
+    }
+    return found;
+  }, [detailProductId, products, soldAccountIds]);
+
+  const postPurchaseProduct = useMemo(() => {
+    if (!postPurchaseOrder) return null;
+    const firstItem = postPurchaseOrder.items[0];
+    if (!firstItem?.productId) return null;
+    return products.find((p) => p.id === firstItem.productId) || null;
+  }, [postPurchaseOrder, products]);
+
+  const topGridProducts = useMemo(() => filteredProducts.slice(0, 6), [filteredProducts]);
+  const overflowGridProducts = useMemo(() => filteredProducts.slice(6), [filteredProducts]);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#0e0a24] text-white">
@@ -739,7 +925,7 @@ export default function App() {
         }}
         onOpenAdmin={() => {
           if (!isAdmin) return;
-          setDetailProductId(null);
+          navigateToProduct(null);
           setIsAdminOpen((v) => !v);
           void refreshAdminOrders();
         }}
@@ -747,6 +933,10 @@ export default function App() {
         isAdminOpen={isAdminOpen && isAdmin}
         brand={brand}
         availableGamesByCategory={availableGamesByCategory}
+        searchableProducts={availableProducts}
+        searchQuery={categorySearch}
+        onSearchChange={setCategorySearch}
+        onSelectProduct={handleOpenProductPage}
       />
 
       {checkoutReturnOrderId && (
@@ -802,6 +992,17 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              {returnedOrder &&
+                (returnedOrder.status === 'paid' || returnedOrder.status === 'delivered') && (
+                  <button
+                    type="button"
+                    onClick={() => setPostPurchaseOrder(returnedOrder)}
+                    className="h-8 px-3 rounded-[8px] bg-[#1faf57] hover:bg-[#25c463] text-[12px] font-bold text-white flex items-center gap-1.5 transition-colors"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>WhatsApp / Telegram</span>
+                  </button>
+                )}
               {isAuthenticated && (!returnedOrder || returnedOrder.status === 'pending') && (
                 <button
                   type="button"
@@ -846,14 +1047,38 @@ export default function App() {
               return { error: null };
             }}
             onSaveBanner={async (banner) => {
-              const res = await dbInsertBanner(banner, banners.length);
+              const existingIndex = banners.findIndex((b) => b.id === banner.id);
+              const sortOrder = existingIndex >= 0 ? existingIndex : banners.length;
+              const res = await dbInsertBanner(banner, sortOrder);
               if (res.error) return res;
-              setBanners((prev) => [...prev, banner]);
+              const extras = loadUiExtras();
+              saveUiExtras({
+                ...extras,
+                banners: {
+                  ...(extras.banners || {}),
+                  [banner.id]: {
+                    slot: banner.slot,
+                    targetCategories: banner.targetCategories,
+                    targetGames: banner.targetGames,
+                  },
+                },
+              });
+              setBanners((prev) =>
+                existingIndex >= 0
+                  ? prev.map((b) => (b.id === banner.id ? banner : b))
+                  : [...prev, banner]
+              );
               return { error: null };
             }}
             onDeleteBanner={async (id) => {
               const res = await dbDeleteBanner(id);
               if (res.error) return res;
+              const extras = loadUiExtras();
+              if (extras.banners && id in extras.banners) {
+                const nextBanners = { ...extras.banners };
+                delete nextBanners[id];
+                saveUiExtras({ ...extras, banners: nextBanners });
+              }
               setBanners((prev) => prev.filter((b) => b.id !== id));
               return { error: null };
             }}
@@ -861,6 +1086,16 @@ export default function App() {
               const updated = { ...brand, ...next };
               const res = await dbUpdateBrand(updated);
               if (res.error) return res;
+              const extras = loadUiExtras();
+              saveUiExtras({
+                ...extras,
+                brand: {
+                  twitterUrl: updated.twitterUrl,
+                  defaultWhatsappUrl: updated.defaultWhatsappUrl,
+                  defaultTelegramUrl: updated.defaultTelegramUrl,
+                  supportNote: updated.supportNote,
+                },
+              });
               setBrand(updated);
               return { error: null };
             }}
@@ -899,26 +1134,32 @@ export default function App() {
             product={activeDetailProduct}
             isFavorited={favoriteIds.has(activeDetailProduct.id)}
             isAuthenticated={isAuthenticated}
-            onRequireAuth={() => setAuthModalOpen(true)}
-            onBack={() => setDetailProductId(null)}
+            onRequireAuth={(resumeCheckout) => {
+              saveAuthReturnState(activeDetailProduct.id, Boolean(resumeCheckout));
+              setAuthModalOpen(true);
+            }}
+            onBack={() => navigateToProduct(null)}
             onToggleFavorite={handleToggleFavorite}
             onAddReview={handleAddProductReview}
             currentUserName={userProfile.name}
             currentUserAvatar={userProfile.avatarUrl}
+            storeSupportNote={brand.supportNote}
           />
         </main>
       ) : (
         <main className="flex-1 w-full max-w-[1220px] mx-auto px-3.5 sm:px-5 lg:px-6 pt-5 pb-10">
-          {/* Horizontal Hero Banner Carousel */}
+          {/* 3-Slot Hero Banner: Giant Rotating Main + 2 Static Aux Banners */}
           <HeroBanner
             slides={banners}
+            activeCategory={activeCategory}
+            selectedGame={selectedGame}
             onSlideAction={(cat) => {
               if (cat) handleSelectCategory(cat);
             }}
           />
 
-          {/* Two-Column Split: ~65.5% Left Grid | ~34.5% Right Spotlight Panel */}
-          <div className="mt-5 grid grid-cols-1 lg:grid-cols-[minmax(0,65.5%)_minmax(0,34.5%)] gap-4 lg:gap-5 items-start">
+          {/* Top Split: ~65.5% Left Grid (first 6 products) | ~34.5% Right Capped Spotlight Panel */}
+          <div className="mt-10 sm:mt-12 grid grid-cols-1 lg:grid-cols-[minmax(0,65.5%)_minmax(0,34.5%)] gap-4 lg:gap-5 items-start">
             {/* LEFT COLUMN */}
             <div className="min-w-0 flex flex-col gap-3.5 order-2 lg:order-1">
               <FeaturedProductsHeader
@@ -954,8 +1195,8 @@ export default function App() {
 
               {activeTab === 'products' ? (
                 <ProductGrid
-                  key={`${activeCategory}-${selectedGame}-${sortBy}-${categorySearch}`}
-                  products={filteredProducts}
+                  key={`top-${activeCategory}-${selectedGame}-${sortBy}-${categorySearch}`}
+                  products={topGridProducts}
                   spotlightProductId={activeSpotlightProduct.id}
                   favoriteIds={favoriteIds}
                   onToggleFavorite={handleToggleFavorite}
@@ -979,8 +1220,8 @@ export default function App() {
               )}
             </div>
 
-            {/* RIGHT COLUMN — Tall Vertical Featured Spotlight Panel */}
-            <div className="w-full min-w-0 order-1 lg:order-2 lg:sticky lg:top-[70px]">
+            {/* RIGHT COLUMN — Height-capped Spotlight Panel (products flow full-width underneath) */}
+            <div className="w-full min-w-0 order-1 lg:order-2">
               <FeaturedProductPanel
                 product={activeSpotlightProduct}
                 isFavorited={favoriteIds.has(activeSpotlightProduct.id)}
@@ -989,6 +1230,26 @@ export default function App() {
               />
             </div>
           </div>
+
+          {/* Overflow products cover the full width underneath the capped Spotlight */}
+          {activeTab === 'products' && overflowGridProducts.length > 0 && (
+            <div className="mt-4">
+              <ProductGrid
+                key={`overflow-${activeCategory}-${selectedGame}-${sortBy}-${categorySearch}`}
+                products={overflowGridProducts}
+                spotlightProductId={activeSpotlightProduct.id}
+                favoriteIds={favoriteIds}
+                onToggleFavorite={handleToggleFavorite}
+                onOpenDetails={handleOpenProductPage}
+                onResetFilters={() => {
+                  setActiveCategory('home');
+                  setSelectedGame('All Games');
+                  setCategorySearch('');
+                }}
+                columnsClassName="grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4"
+              />
+            </div>
+          )}
         </main>
       )}
 
@@ -996,9 +1257,7 @@ export default function App() {
       <footer className="w-full border-t border-[#251c52] bg-[#0c0820]/80 mt-auto">
         <div className="max-w-[1220px] mx-auto px-4 lg:px-6 py-4 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#8d84c0]">
           <p>{brand.siteName} Marketplace</p>
-          <p className="text-[#7870ab]">
-            Accounts · In-Game Items · Top-ups · Game Coins · Gift Cards
-          </p>
+          <p className="text-[#7870ab]">Contas · Itens · Recargas · Moedas</p>
         </div>
       </footer>
 
@@ -1006,6 +1265,16 @@ export default function App() {
       <AuthModal
         isOpen={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
+      />
+
+      {/* Post-Purchase WhatsApp & Telegram Delivery Modal */}
+      <PostPurchaseModal
+        isOpen={Boolean(postPurchaseOrder)}
+        order={postPurchaseOrder}
+        product={postPurchaseProduct}
+        fallbackWhatsappUrl={brand.defaultWhatsappUrl}
+        fallbackTelegramUrl={brand.defaultTelegramUrl}
+        onClose={() => setPostPurchaseOrder(null)}
       />
 
       {/* Editable profile modal with Meus Pedidos, Storage Avatar Upload & Admin-only ADM link */}
@@ -1021,10 +1290,11 @@ export default function App() {
         onUploadAvatar={handleUploadAvatar}
         onOpenAdmin={() => {
           if (!isAdmin) return;
-          setDetailProductId(null);
+          navigateToProduct(null);
           setIsAdminOpen(true);
           void refreshAdminOrders();
         }}
+        onOpenDeliveryLinks={(order) => setPostPurchaseOrder(order)}
         onSignOut={() => void handleSignOut()}
       />
     </div>

@@ -33,6 +33,10 @@ export const INITIAL_BRAND_SETTINGS: BrandSettings = {
   siteName: 'OGGAMES',
   logoUrl: null,
   adminEmail: 'soueupa008@gmail.com',
+  twitterUrl: '',
+  defaultWhatsappUrl: '',
+  defaultTelegramUrl: '',
+  supportNote: '',
 };
 
 export const INITIAL_REVIEW_SCHEDULE: ReviewScheduleSettings = {
@@ -48,36 +52,30 @@ export const NAV_CATEGORIES: {
   hasDropdown: boolean;
   games?: string[];
 }[] = [
-  { key: 'home', label: 'Home', hasDropdown: false },
+  { key: 'home', label: 'Início', hasDropdown: false },
   {
     key: 'accounts',
-    label: 'Accounts',
+    label: 'Contas',
     hasDropdown: true,
     games: ['Fortnite', 'Genshin Impact', 'Wuthering Waves', 'Valorant'],
   },
   {
     key: 'items',
-    label: 'In-Game Items',
+    label: 'Itens',
     hasDropdown: true,
     games: ['Fortnite', 'Valorant', 'Genshin Impact'],
   },
   {
     key: 'topups',
-    label: 'Top-ups',
+    label: 'Recargas',
     hasDropdown: true,
     games: ['Fortnite', 'Genshin Impact', 'Wuthering Waves'],
   },
   {
     key: 'coins',
-    label: 'Game Coins',
+    label: 'Moedas',
     hasDropdown: true,
     games: ['Fortnite', 'Wuthering Waves', 'Genshin Impact'],
-  },
-  {
-    key: 'giftcards',
-    label: 'Gift Cards',
-    hasDropdown: true,
-    games: ['PlayStation', 'Xbox', 'Steam'],
   },
 ];
 
@@ -85,32 +83,54 @@ export const INITIAL_BANNER_SLIDES: BannerSlide[] = [
   {
     id: 'slide-1',
     title: 'Featured Season Drop',
-    subtitle: 'Instant delivery on verified accounts & bundles',
+    subtitle: 'Entrega rápida em contas verificadas e pacotes exclusivos',
     imageUrl: ASSETS.heroCrimson,
     imagePosition: 'center 28%',
     overlayGradient:
-      'linear-gradient(90deg, rgba(64,6,18,0.55) 0%, rgba(0,0,0,0) 35%, rgba(0,0,0,0) 65%, rgba(45,4,14,0.55) 100%)',
+      'linear-gradient(90deg, rgba(64,6,18,0.68) 0%, rgba(16,8,34,0.22) 55%, rgba(45,4,14,0.48) 100%)',
     targetCategory: 'accounts',
+    slot: 'main',
+    targetCategories: [],
+    targetGames: [],
   },
   {
     id: 'slide-2',
     title: 'Astral Vault Event',
-    subtitle: 'Rare mythic skins, top-ups & curated bundles',
+    subtitle: 'Skins míticas, recargas e pacotes com suporte imediato',
     imageUrl: ASSETS.astralPortal,
     imagePosition: 'center 35%',
     overlayGradient:
-      'linear-gradient(90deg, rgba(16,10,40,0.68) 0%, rgba(16,10,40,0.12) 50%, rgba(16,10,40,0.68) 100%)',
+      'linear-gradient(90deg, rgba(16,10,40,0.72) 0%, rgba(16,10,40,0.18) 55%, rgba(16,10,40,0.6) 100%)',
     targetCategory: 'items',
+    slot: 'main',
+    targetCategories: [],
+    targetGames: [],
   },
   {
     id: 'slide-3',
-    title: 'Crystal Frontier Coins',
-    subtitle: 'Verified currency packs with 24/7 response',
+    title: 'Recargas Rápidas',
+    subtitle: 'Créditos e cristais em minutos',
     imageUrl: ASSETS.skyObelisk,
-    imagePosition: 'center 42%',
+    imagePosition: 'center 36%',
     overlayGradient:
-      'linear-gradient(90deg, rgba(20,14,52,0.58) 0%, rgba(20,14,52,0.08) 50%, rgba(20,14,52,0.58) 100%)',
+      'linear-gradient(90deg, rgba(20,14,52,0.78) 0%, rgba(20,14,52,0.25) 60%, rgba(20,14,52,0.6) 100%)',
+    targetCategory: 'topups',
+    slot: 'aux_top',
+    targetCategories: [],
+    targetGames: [],
+  },
+  {
+    id: 'slide-4',
+    title: 'Moedas e Pacotes',
+    subtitle: 'Ofertas verificadas todos os dias',
+    imageUrl: ASSETS.spectralCitadel,
+    imagePosition: 'center 30%',
+    overlayGradient:
+      'linear-gradient(90deg, rgba(32,12,68,0.78) 0%, rgba(32,12,68,0.25) 60%, rgba(32,12,68,0.58) 100%)',
     targetCategory: 'coins',
+    slot: 'aux_bottom',
+    targetCategories: [],
+    targetGames: [],
   },
 ];
 

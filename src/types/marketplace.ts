@@ -63,8 +63,18 @@ export interface MarketplaceProduct {
   isGameSpotlight?: boolean;
   /** Marks this listing as the global Home spotlight when nothing else is selected. */
   isHomeSpotlight?: boolean;
+  /** Per-product post-purchase delivery links (configured individually in Admin). */
+  whatsappUrl?: string;
+  telegramUrl?: string;
+  /** Per-product warranty label and important buyer notice. */
+  warrantyLabel?: string;
+  importantNote?: string;
+  /** Marks a unique account (or listing) as sold so it leaves the storefront shelf. */
+  isSold?: boolean;
   isDemo?: boolean;
 }
+
+export type BannerSlot = 'main' | 'aux_top' | 'aux_bottom';
 
 export interface BannerSlide {
   id: string;
@@ -74,6 +84,12 @@ export interface BannerSlide {
   imagePosition?: string;
   overlayGradient?: string;
   targetCategory?: CategoryKey;
+  /** Banner slot: giant rotating 'main', or static 'aux_top' / 'aux_bottom'. */
+  slot?: BannerSlot;
+  /** Categories where this banner appears (empty + empty games = all pages). */
+  targetCategories?: CategoryKey[];
+  /** Specific games where this banner appears (e.g. ['FORTNITE']). */
+  targetGames?: string[];
 }
 
 export interface DemoUserProfile {
@@ -90,6 +106,12 @@ export interface BrandSettings {
   siteName: string;
   logoUrl: string | null;
   adminEmail: string;
+  /** Clickable X (Twitter) profile link displayed beside OGGAMES in the header. */
+  twitterUrl?: string;
+  /** Store-wide fallback WhatsApp & Telegram links if a product has none set. */
+  defaultWhatsappUrl?: string;
+  defaultTelegramUrl?: string;
+  supportNote?: string;
 }
 
 export interface ReviewScheduleSettings {

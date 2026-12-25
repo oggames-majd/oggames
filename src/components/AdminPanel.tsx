@@ -1,20 +1,25 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   BadgeCheck,
+  Check,
   Clock,
   Eye,
   EyeOff,
   Image as ImageIcon,
   KeyRound,
+  LayoutGrid,
   Loader2,
+  MessageCircle,
   MessageSquarePlus,
   Package,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
+  Share2,
   Shield,
   Sparkles,
   Star,
@@ -25,6 +30,7 @@ import {
   ADMIN_EMAILS,
   type AccountCredentialsRecord,
   type BannerSlide,
+  type BannerSlot,
   type BrandSettings,
   type CategoryKey,
   type FeatureBarTone,
@@ -37,6 +43,7 @@ import {
 } from '../types/marketplace';
 import type { StorageBucketName } from '../lib/supabaseService';
 import { ASSETS, CATEGORY_TAG_MAP } from '../data/demoData';
+import { getProductShareUrl, matchesBannerContext, normalizeSlot } from '../lib/safeUrl';
 
 interface AdminPanelProps {
   products: MarketplaceProduct[];
@@ -96,6 +103,20 @@ const ORDER_STATUS_OPTIONS: Array<{ value: OrderStatus; label: string }> = [
   { value: 'refunded', label: 'Reembolsado' },
 ];
 
+const BANNER_CATEGORY_OPTIONS: Array<{ key: CategoryKey; label: string }> = [
+  { key: 'home', label: 'Início' },
+  { key: 'accounts', label: 'Contas' },
+  { key: 'items', label: 'Itens' },
+  { key: 'topups', label: 'Recargas' },
+  { key: 'coins', label: 'Moedas' },
+];
+
+const BANNER_SLOT_OPTIONS: Array<{ value: BannerSlot; label: string; short: string }> = [
+  { value: 'main', label: 'Principal (Gigante Rotativo)', short: 'Principal' },
+  { value: 'aux_top', label: 'Auxiliar Superior (Fixo)', short: 'Aux Sup' },
+  { value: 'aux_bottom', label: 'Auxiliar Inferior (Fixo)', short: 'Aux Inf' },
+];
+
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   products,
   banners,
@@ -143,6 +164,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [responseTime, setResponseTime] = useState('15 Min');
   const [description, setDescription] = useState('');
   const [bars, setBars] = useState<HighlightFeature[]>(EMPTY_BARS);
+  const [whatsappUrl, setWhatsappUrl] = useState('');
+  const [telegramUrl, setTelegramUrl] = useState('');
+  const [warrantyLabel, setWarrantyLabel] = useState('');
+  const [importantNote, setImportantNote] = useState('');
+  const [isSold, setIsSold] = useState(false);
+
+  // Admin product list filter
+  const [listingSearch, setListingSearch] = useState('');
+  const [listingCategoryFilter, setListingCategoryFilter] = useState<'all' | Exclude<CategoryKey, 'home'>>('all');
+  const [copiedProductId, setCopiedProductId] = useState<string | null>(null);
 
   // Private credentials (NEVER stored in products table; saved in account_credentials)
   const [credLogin, setCredLogin] = useState('');
@@ -152,11 +183,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [showCredPassword, setShowCredPassword] = useState(false);
   const [loadingCreds, setLoadingCreds] = useState(false);
 
-  // Banner editor state
+  // Banner Studio state
+  const [editingBannerId, setEditingBannerId] = useState<string | null>(null);
   const [bannerTitle, setBannerTitle] = useState('');
   const [bannerSubtitle, setBannerSubtitle] = useState('');
   const [bannerUrl, setBannerUrl] = useState('');
   const [bannerCategory, setBannerCategory] = useState<CategoryKey>('accounts');
+  const [bannerSlot, setBannerSlot] = useState<BannerSlot>('main');
+  const [bannerTargetCategories, setBannerTargetCategories] = useState<CategoryKey[]>([]);
+  const [bannerTargetGames, setBannerTargetGames] = useState<string[]>([]);
+  const [bannerPreviewCategory, setBannerPreviewCategory] = useState<CategoryKey>('home');
+  const [bannerPreviewGame, setBannerPreviewGame] = useState<string>('All Games');
+
+  // Brand & social draft state (prevents hammering DB on every keystroke)
+  const [brandSiteName, setBrandSiteName] = useState(brand.siteName);
+  const [brandLogoUrl, setBrandLogoUrl] = useState(brand.logoUrl || '');
+  const [brandTwitterUrl, setBrandTwitterUrl] = useState(brand.twitterUrl || '');
+  const [brandDefaultWa, setBrandDefaultWa] = useState(brand.defaultWhatsappUrl || '');
+  const [brandDefaultTg, setBrandDefaultTg] = useState(brand.defaultTelegramUrl || '');
+  const [brandSupportNote, setBrandSupportNote] = useState(brand.supportNote || '');
+  const [savingBrand, setSavingBrand] = useState(false);
 
   // Game catalog input
   const [newGameInput, setNewGameInput] = useState('');
@@ -206,7 +252,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setResponseTime('15 Min');
     setDescription('');
     setBars([...EMPTY_BARS]);
+    setWhatsappUrl('');
+    setTelegramUrl('');
+    setWarrantyLabel('');
+    setImportantNote('');
+    setIsSold(false);
     resetCredentialsForm();
+  };
+
+  const resetBannerForm = () => {
+    setEditingBannerId(null);
+    setBannerTitle('');
+    setBannerSubtitle('');
+    setBannerUrl('');
+    setBannerCategory('accounts');
+    setBannerSlot('main');
+    setBannerTargetCategories([]);
+    setBannerTargetGames([]);
+  };
+
+  const loadBannerForEdit = (b: BannerSlide) => {
+    setEditingBannerId(b.id);
+    setBannerTitle(b.title);
+    setBannerSubtitle(b.subtitle);
+    setBannerUrl(b.imageUrl);
+    setBannerCategory(b.targetCategory || 'accounts');
+    setBannerSlot(normalizeSlot(b.slot));
+    setBannerTargetCategories(b.targetCategories ? [...b.targetCategories] : []);
+    setBannerTargetGames(b.targetGames ? [...b.targetGames] : []);
+    setTab('banners');
   };
 
   const loadProductForEdit = async (p: MarketplaceProduct) => {
@@ -226,6 +300,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setResponseTime(p.responseTime);
     setDescription(p.description);
     setBars(p.featuredBarItems.length ? [...p.featuredBarItems] : [...EMPTY_BARS]);
+    setWhatsappUrl(p.whatsappUrl || '');
+    setTelegramUrl(p.telegramUrl || '');
+    setWarrantyLabel(p.warrantyLabel || '');
+    setImportantNote(p.importantNote || '');
+    setIsSold(Boolean(p.isSold));
     resetCredentialsForm();
     setTab('listings');
 
@@ -305,6 +384,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       activeNow: true,
       isGameSpotlight,
       isHomeSpotlight,
+      whatsappUrl: whatsappUrl.trim() || undefined,
+      telegramUrl: telegramUrl.trim() || undefined,
+      warrantyLabel: warrantyLabel.trim() || undefined,
+      importantNote: importantNote.trim() || undefined,
+      isSold: isAccount ? isSold : false,
       isDemo: false,
     };
 
@@ -336,35 +420,109 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleAddBanner = async (e: React.FormEvent) => {
+  const handleSaveBanner = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bannerUrl.trim()) return;
     setSavingBanner(true);
     try {
+      const existing = editingBannerId
+        ? banners.find((b) => b.id === editingBannerId)
+        : undefined;
       const res = await onSaveBanner({
-        id: `banner-${Date.now()}`,
-        title: bannerTitle.trim() || 'Promotional Banner',
+        id: editingBannerId || `banner-${Date.now()}`,
+        title: bannerTitle.trim() || 'Banner Promocional',
         subtitle: bannerSubtitle.trim() || 'OGGAMES Marketplace',
         imageUrl: bannerUrl.trim(),
-        imagePosition: 'center',
+        imagePosition: existing?.imagePosition || 'center',
         overlayGradient:
+          existing?.overlayGradient ||
           'linear-gradient(90deg, rgba(16,10,40,0.45) 0%, rgba(16,10,40,0) 35%, rgba(16,10,40,0) 65%, rgba(16,10,40,0.45) 100%)',
         targetCategory: bannerCategory,
+        slot: bannerSlot,
+        targetCategories: bannerTargetCategories,
+        targetGames: bannerTargetGames,
       });
       if (res.error) {
         flashError(`Erro ao guardar banner: ${res.error}`);
         return;
       }
-      setBannerTitle('');
-      setBannerSubtitle('');
-      setBannerUrl('');
-      flashNotice('Banner adicionado ao carrossel!');
+      flashNotice(editingBannerId ? 'Banner actualizado!' : 'Banner adicionado ao estúdio!');
+      resetBannerForm();
     } finally {
       setSavingBanner(false);
     }
   };
 
+  const handleQuickMoveBannerSlot = async (banner: BannerSlide, nextSlot: BannerSlot) => {
+    const res = await onSaveBanner({ ...banner, slot: nextSlot });
+    if (res.error) flashError(`Erro ao mover banner: ${res.error}`);
+    else {
+      const label = BANNER_SLOT_OPTIONS.find((o) => o.value === nextSlot)?.short || nextSlot;
+      flashNotice(`Banner movido para ${label}!`);
+    }
+  };
+
+  const handleToggleProductSold = async (p: MarketplaceProduct) => {
+    const res = await onSaveProduct({ ...p, isSold: !p.isSold });
+    if (res.error) flashError(`Erro ao actualizar estado: ${res.error}`);
+    else flashNotice(!p.isSold ? 'Conta marcada como VENDIDA e oculta da loja.' : 'Conta voltou à loja!');
+  };
+
+  const handleCopyProductLink = async (productId: string) => {
+    const link = getProductShareUrl(productId);
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopiedProductId(productId);
+      flashNotice('Link do produto copiado!');
+      window.setTimeout(() => setCopiedProductId(null), 2000);
+    } catch {
+      flashError('Não foi possível copiar o link.');
+    }
+  };
+
+  const toggleBannerCategoryChip = (cat: CategoryKey) => {
+    setBannerTargetCategories((prev) =>
+      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+    );
+  };
+
+  const toggleBannerGameChip = (g: string) => {
+    setBannerTargetGames((prev) =>
+      prev.includes(g) ? prev.filter((item) => item !== g) : [...prev, g]
+    );
+  };
+
   const eligibleForReviews = products.filter((p) => p.category !== 'accounts');
+
+  const filteredAdminListings = useMemo(() => {
+    const q = listingSearch.trim().toLowerCase();
+    return products.filter((p) => {
+      if (listingCategoryFilter !== 'all' && p.category !== listingCategoryFilter) return false;
+      if (!q) return true;
+      return `${p.title} ${p.game} ${p.categoryTag}`.toLowerCase().includes(q);
+    });
+  }, [products, listingSearch, listingCategoryFilter]);
+
+  const kpiStats = useMemo(() => {
+    const soldAccounts = products.filter((p) => p.category === 'accounts' && p.isSold).length;
+    const paidOrders = orders.filter((o) => o.status === 'paid' || o.status === 'delivered').length;
+    const pendingOrders = orders.filter((o) => o.status === 'pending').length;
+    const revenue = orders
+      .filter((o) => o.status === 'paid' || o.status === 'delivered')
+      .reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
+    return { soldAccounts, paidOrders, pendingOrders, revenue };
+  }, [products, orders]);
+
+  const previewBanners = useMemo(() => {
+    const matched = banners.filter((b) =>
+      matchesBannerContext(b, bannerPreviewCategory, bannerPreviewGame)
+    );
+    const pool = matched.length > 0 ? matched : banners;
+    const main = pool.filter((b) => normalizeSlot(b.slot) === 'main');
+    const auxTop = pool.find((b) => normalizeSlot(b.slot) === 'aux_top') || null;
+    const auxBottom = pool.find((b) => normalizeSlot(b.slot) === 'aux_bottom') || null;
+    return { main, auxTop, auxBottom, isFilteredFallback: matched.length === 0 };
+  }, [banners, bannerPreviewCategory, bannerPreviewGame]);
 
   return (
     <div className="w-full max-w-[1220px] mx-auto px-3.5 sm:px-5 lg:px-6 pt-5 pb-12 animate-reconstruct">
@@ -418,16 +576,54 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       </div>
 
+      {/* KPI Summary Row */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
+        <div className="rounded-[12px] bg-[#161233] border border-[#3d2e87] p-3.5">
+          <p className="text-[11px] text-[#9e95d1] font-medium">Produtos na loja</p>
+          <p className="text-[22px] font-extrabold text-white tabular-nums mt-0.5">
+            {products.length - kpiStats.soldAccounts}
+          </p>
+          <p className="text-[11px] text-[#f5a623] mt-0.5">
+            {kpiStats.soldAccounts} {kpiStats.soldAccounts === 1 ? 'conta vendida' : 'contas vendidas'}
+          </p>
+        </div>
+        <div className="rounded-[12px] bg-[#161233] border border-[#3d2e87] p-3.5">
+          <p className="text-[11px] text-[#9e95d1] font-medium">Pedidos pagos</p>
+          <p className="text-[22px] font-extrabold text-[#28c79c] tabular-nums mt-0.5">
+            {kpiStats.paidOrders}
+          </p>
+          <p className="text-[11px] text-[#a59cd2] mt-0.5">
+            {kpiStats.pendingOrders} pendente(s)
+          </p>
+        </div>
+        <div className="rounded-[12px] bg-[#161233] border border-[#3d2e87] p-3.5">
+          <p className="text-[11px] text-[#9e95d1] font-medium">Receita confirmada</p>
+          <p className="text-[22px] font-extrabold text-white tabular-nums mt-0.5">
+            ${kpiStats.revenue.toFixed(2)}
+          </p>
+          <p className="text-[11px] text-[#28c79c] mt-0.5">USD (Railbed Live)</p>
+        </div>
+        <div className="rounded-[12px] bg-[#161233] border border-[#3d2e87] p-3.5">
+          <p className="text-[11px] text-[#9e95d1] font-medium">Banners activos</p>
+          <p className="text-[22px] font-extrabold text-[#f5a623] tabular-nums mt-0.5">
+            {banners.length}
+          </p>
+          <p className="text-[11px] text-[#a59cd2] mt-0.5">
+            {games.length} jogos no catálogo
+          </p>
+        </div>
+      </div>
+
       {/* Tabs navigation */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar mb-5">
         {(
           [
-            { key: 'listings', label: `Listings (${products.length})` },
+            { key: 'listings', label: `Produtos (${products.length})` },
             { key: 'orders', label: `Pedidos (${orders.length})` },
-            { key: 'banners', label: `Hero Banners (${banners.length})` },
-            { key: 'brand', label: 'Brand & Logo' },
-            { key: 'reviews', label: 'Reviews & Auto-Schedule' },
-            { key: 'games', label: `Games (${games.length})` },
+            { key: 'banners', label: `Banners Visual (${banners.length})` },
+            { key: 'brand', label: 'Marca & Social' },
+            { key: 'reviews', label: 'Avaliações & Auto' },
+            { key: 'games', label: `Jogos (${games.length})` },
           ] as { key: AdminTab; label: string }[]
         ).map((item) => (
           <button
@@ -478,11 +674,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   onChange={(e) => setCategory(e.target.value as Exclude<CategoryKey, 'home'>)}
                   className="w-full h-9 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12.5px] text-white outline-none focus:border-[#f5a623]"
                 >
-                  <option value="accounts">Accounts (No stars)</option>
-                  <option value="items">In-Game Items (With ratings)</option>
-                  <option value="topups">Top-ups (With ratings)</option>
-                  <option value="coins">Game Coins (With ratings)</option>
-                  <option value="giftcards">Gift Cards (With ratings)</option>
+                  <option value="accounts">Contas (Sem comentários)</option>
+                  <option value="items">Itens (Com avaliações)</option>
+                  <option value="topups">Recargas (Com avaliações)</option>
+                  <option value="coins">Moedas (Com avaliações)</option>
+                  {category === 'giftcards' && (
+                    <option value="giftcards">Gift Cards (Legado)</option>
+                  )}
                 </select>
               </div>
               <div>
@@ -687,6 +885,66 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             </div>
 
+            {/* Individual post-purchase delivery links & buyer guarantees */}
+            <div className="pt-2 border-t border-[#2f2563] space-y-2.5">
+              <p className="text-[12px] font-semibold text-[#28c79c] flex items-center gap-1.5">
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>Entrega pós-compra individual (WhatsApp / Telegram)</span>
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10.5px] text-[#b9b1e3] mb-1">
+                    Link WhatsApp (com mensagem própria)
+                  </label>
+                  <input
+                    type="text"
+                    value={whatsappUrl}
+                    onChange={(e) => setWhatsappUrl(e.target.value)}
+                    placeholder="https://wa.me/244...?text=..."
+                    className="w-full h-8 px-2.5 rounded-[7px] bg-[#0f0b27] border border-[#3e2f87] text-[11.5px] text-white outline-none focus:border-[#28c79c]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10.5px] text-[#b9b1e3] mb-1">
+                    Link Telegram (com mensagem própria)
+                  </label>
+                  <input
+                    type="text"
+                    value={telegramUrl}
+                    onChange={(e) => setTelegramUrl(e.target.value)}
+                    placeholder="https://t.me/seuuser?text=..."
+                    className="w-full h-8 px-2.5 rounded-[7px] bg-[#0f0b27] border border-[#3e2f87] text-[11.5px] text-white outline-none focus:border-[#229ED9]"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10.5px] text-[#b9b1e3] mb-1">
+                    Garantia exibida
+                  </label>
+                  <input
+                    type="text"
+                    value={warrantyLabel}
+                    onChange={(e) => setWarrantyLabel(e.target.value)}
+                    placeholder="Ex: 5 dias / Verificada"
+                    className="w-full h-8 px-2.5 rounded-[7px] bg-[#0f0b27] border border-[#3e2f87] text-[11.5px] text-white outline-none focus:border-[#f5a623]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10.5px] text-[#b9b1e3] mb-1">
+                    Aviso importante (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={importantNote}
+                    onChange={(e) => setImportantNote(e.target.value)}
+                    placeholder="Sobrescreve o aviso padrão da loja"
+                    className="w-full h-8 px-2.5 rounded-[7px] bg-[#0f0b27] border border-[#3e2f87] text-[11.5px] text-white outline-none focus:border-[#f5a623]"
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* Flags */}
             <div className="flex flex-wrap items-center gap-4 pt-1 text-[12px] text-[#ded8ff]">
               <label className="flex items-center gap-1.5 cursor-pointer">
@@ -696,7 +954,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   onChange={(e) => setApproved(e.target.checked)}
                   className="accent-[#28c79c]"
                 />
-                <span>Approved</span>
+                <span>Aprovado</span>
               </label>
               <label className="flex items-center gap-1.5 cursor-pointer">
                 <input
@@ -705,7 +963,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   onChange={(e) => setIsGameSpotlight(e.target.checked)}
                   className="accent-[#f5a623]"
                 />
-                <span>Best for this Game</span>
+                <span>Destaque do Jogo</span>
               </label>
               <label className="flex items-center gap-1.5 cursor-pointer">
                 <input
@@ -714,8 +972,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   onChange={(e) => setIsHomeSpotlight(e.target.checked)}
                   className="accent-[#623be6]"
                 />
-                <span>Home Spotlight</span>
+                <span>Destaque Início</span>
               </label>
+              {category === 'accounts' && (
+                <label className="flex items-center gap-1.5 cursor-pointer text-[#ff9bb9]">
+                  <input
+                    type="checkbox"
+                    checked={isSold}
+                    onChange={(e) => setIsSold(e.target.checked)}
+                    className="accent-[#e84a7f]"
+                  />
+                  <span className="font-semibold">Vendida (ocultar da loja)</span>
+                </label>
+              )}
             </div>
 
             {category !== 'accounts' ? (
@@ -802,15 +1071,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </button>
           </form>
 
-          {/* Existing listings list */}
-          <div className="rounded-[14px] bg-[#161233] border-[1.5px] border-[#4531a6] p-4 max-h-[760px] overflow-y-auto space-y-2.5">
-            <h2 className="text-[14px] font-bold text-white mb-2">
-              Published Listings ({products.length})
-            </h2>
-            {products.map((p) => (
+          {/* Existing listings list with search, filter, share link & sold toggle */}
+          <div className="rounded-[14px] bg-[#161233] border-[1.5px] border-[#4531a6] p-4 max-h-[820px] overflow-y-auto space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <h2 className="text-[14px] font-bold text-white">
+                Produtos ({filteredAdminListings.length}/{products.length})
+              </h2>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 pb-1">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-[#9c93ce] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={listingSearch}
+                  onChange={(e) => setListingSearch(e.target.value)}
+                  placeholder="Procurar produto ou jogo..."
+                  className="w-full h-8 pl-8 pr-3 rounded-[7px] bg-[#0f0b27] border border-[#3e2f87] text-[12px] text-white outline-none focus:border-[#f5a623]"
+                />
+              </div>
+              <select
+                value={listingCategoryFilter}
+                onChange={(e) =>
+                  setListingCategoryFilter(
+                    e.target.value as 'all' | Exclude<CategoryKey, 'home'>
+                  )
+                }
+                className="h-8 px-2.5 rounded-[7px] bg-[#0f0b27] border border-[#3e2f87] text-[12px] text-white outline-none"
+              >
+                <option value="all">Todas categorias</option>
+                <option value="accounts">Contas</option>
+                <option value="items">Itens</option>
+                <option value="topups">Recargas</option>
+                <option value="coins">Moedas</option>
+              </select>
+            </div>
+
+            {filteredAdminListings.map((p) => (
               <div
                 key={p.id}
-                className="flex items-center gap-3 p-2.5 rounded-[10px] bg-[#1f1848] border border-[#3a2b82] hover:border-[#6f50f5] transition-colors"
+                className={`flex items-center gap-3 p-2.5 rounded-[10px] border transition-colors ${
+                  p.isSold && p.category === 'accounts'
+                    ? 'bg-[#2a1428] border-[#e84a7f]/55'
+                    : 'bg-[#1f1848] border-[#3a2b82] hover:border-[#6f50f5]'
+                }`}
               >
                 <img
                   src={p.imageUrl}
@@ -826,14 +1130,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <span className="text-[10px] font-bold uppercase text-[#f5a623]">
                       {p.game}
                     </span>
+                    {p.isSold && p.category === 'accounts' && (
+                      <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#e84a7f] text-white">
+                        VENDIDA
+                      </span>
+                    )}
                     {p.isHomeSpotlight && (
                       <span className="text-[10px] font-semibold text-[#28c79c]">
-                        Home Spotlight
+                        Início
                       </span>
                     )}
                     {p.isGameSpotlight && !p.isHomeSpotlight && (
                       <span className="text-[10px] font-semibold text-[#91d8ff]">
-                        Game Best
+                        Destaque Jogo
                       </span>
                     )}
                   </div>
@@ -841,24 +1150,49 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     {p.title}
                   </p>
                   <p className="text-[11px] text-[#a69ed1] tabular-nums">
-                    {p.price} {p.currency} · {p.featuredBarItems.length} bars · {p.responseTime}
-                    {p.category !== 'accounts' && (
-                      <span
-                        className={`ml-1.5 font-semibold ${
-                          p.allowRandomReviews ? 'text-[#28c79c]' : 'text-[#8c84bd]'
-                        }`}
-                      >
-                        · {p.allowRandomReviews ? 'Auto-reviews ON' : 'Auto-reviews OFF'}
+                    ${p.price} USD · {p.responseTime}
+                    {(p.whatsappUrl || p.telegramUrl) && (
+                      <span className="ml-1.5 text-[#28c79c] font-semibold">
+                        · {p.whatsappUrl ? 'WA' : ''}
+                        {p.whatsappUrl && p.telegramUrl ? '/' : ''}
+                        {p.telegramUrl ? 'TG' : ''}
                       </span>
                     )}
                   </p>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
+                  {p.category === 'accounts' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleProductSold(p)}
+                      title={p.isSold ? 'Marcar como disponível' : 'Marcar como vendida'}
+                      className={`h-8 px-2 rounded-[7px] text-[10px] font-bold transition-colors ${
+                        p.isSold
+                          ? 'bg-[#28c79c]/25 hover:bg-[#28c79c]/40 text-[#72f5d0]'
+                          : 'bg-[#e84a7f]/20 hover:bg-[#e84a7f]/35 text-[#ff9bb9]'
+                      }`}
+                    >
+                      {p.isSold ? 'Repor' : 'Vendida'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyProductLink(p.id)}
+                    title="Copiar link partilhável /produto/..."
+                    className="w-8 h-8 rounded-[7px] bg-[#1e2d4d] hover:bg-[#2b4070] text-[#9ad3ff] flex items-center justify-center transition-colors"
+                    aria-label="Copiar link do produto"
+                  >
+                    {copiedProductId === p.id ? (
+                      <Check className="w-3.5 h-3.5 text-[#28c79c]" />
+                    ) : (
+                      <Share2 className="w-3.5 h-3.5" />
+                    )}
+                  </button>
                   <button
                     type="button"
                     onClick={() => void loadProductForEdit(p)}
                     className="w-8 h-8 rounded-[7px] bg-[#2a2060] hover:bg-[#623be6] text-white flex items-center justify-center transition-colors"
-                    aria-label="Edit listing"
+                    aria-label="Editar produto"
                   >
                     <Pencil className="w-3.5 h-3.5" />
                   </button>
@@ -867,10 +1201,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     onClick={async () => {
                       const res = await onDeleteProduct(p.id);
                       if (res.error) flashError(`Erro ao remover: ${res.error}`);
-                      else flashNotice('Listing removed.');
+                      else flashNotice('Produto removido.');
                     }}
                     className="w-8 h-8 rounded-[7px] bg-[#2f1a36] hover:bg-red-600/80 text-red-200 flex items-center justify-center transition-colors"
-                    aria-label="Delete listing"
+                    aria-label="Remover produto"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -980,139 +1314,445 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {/* TAB 2: HERO BANNERS MANAGER */}
+      {/* TAB 2: VISUAL 3-SLOT BANNER STUDIO */}
       {tab === 'banners' && (
-        <div className="grid grid-cols-1 lg:grid-cols-[380px_1fr] gap-5 items-start">
-          <form
-            onSubmit={handleAddBanner}
-            className="rounded-[14px] bg-[#161233] border-[1.5px] border-[#4f36c2] p-4 space-y-3"
-          >
-            <h2 className="text-[15px] font-bold text-white flex items-center gap-2">
-              <ImageIcon className="w-4 h-4 text-[#f5a623]" />
-              Add Carousel Banner
-            </h2>
-            <div>
-              <label className="block text-[11.5px] text-[#b9b1e3] mb-1">
-                Banner Image (Link URL or Upload)
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={bannerUrl}
-                  onChange={(e) => setBannerUrl(e.target.value)}
-                  required
-                  placeholder="https://..."
-                  className="flex-1 h-9 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12px] text-white outline-none focus:border-[#f5a623]"
-                />
-                <label className="h-9 px-3 rounded-[8px] bg-[#2c225d] hover:bg-[#3a2d7c] border border-[#5a42cc] text-[12px] font-semibold text-white flex items-center gap-1.5 cursor-pointer shrink-0">
-                  {uploadingField === 'banner' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Upload className="w-3.5 h-3.5" />
-                  )}
-                  <span>{uploadingField === 'banner' ? 'Enviando...' : 'Upload'}</span>
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp,image/gif"
-                    disabled={uploadingField !== null}
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      if (f) void handleStorageUpload('banners', 'banner', f, setBannerUrl);
-                    }}
-                  />
-                </label>
+        <div className="space-y-5">
+          {/* Live 3-slot layout preview */}
+          <div className="rounded-[14px] bg-[#161233] border-[1.5px] border-[#4f36c2] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-[15px] font-bold text-white flex items-center gap-2">
+                  <LayoutGrid className="w-4 h-4 text-[#f5a623]" />
+                  <span>Pré-visualização ao vivo (1 Principal Rotativo + 2 Auxiliares Fixos)</span>
+                </h2>
+                <p className="text-[11.5px] text-[#a59cd2]">
+                  Escolha uma página ou jogo para ver exatamente quais banners aparecem lá.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={bannerPreviewCategory}
+                  onChange={(e) => setBannerPreviewCategory(e.target.value as CategoryKey)}
+                  className="h-8 px-2.5 rounded-[7px] bg-[#0f0b27] border border-[#423292] text-[12px] text-white outline-none"
+                >
+                  {BANNER_CATEGORY_OPTIONS.map((c) => (
+                    <option key={c.key} value={c.key}>
+                      Ver: {c.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={bannerPreviewGame}
+                  onChange={(e) => setBannerPreviewGame(e.target.value)}
+                  className="h-8 px-2.5 rounded-[7px] bg-[#0f0b27] border border-[#423292] text-[12px] text-white outline-none"
+                >
+                  <option value="All Games">Todos os jogos</option>
+                  {games.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
-            <input
-              type="text"
-              value={bannerTitle}
-              onChange={(e) => setBannerTitle(e.target.value)}
-              placeholder="Banner Title"
-              className="w-full h-9 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12.5px] text-white outline-none focus:border-[#f5a623]"
-            />
-            <select
-              value={bannerCategory}
-              onChange={(e) => setBannerCategory(e.target.value as CategoryKey)}
-              className="w-full h-9 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12.5px] text-white outline-none focus:border-[#f5a623]"
-            >
-              <option value="accounts">Opens Accounts</option>
-              <option value="items">Opens In-Game Items</option>
-              <option value="topups">Opens Top-ups</option>
-              <option value="coins">Opens Game Coins</option>
-              <option value="giftcards">Opens Gift Cards</option>
-            </select>
-            <button
-              type="submit"
-              disabled={savingBanner || uploadingField !== null}
-              className="w-full h-10 rounded-full bg-gradient-to-r from-[#6c44f5] to-[#5630d6] hover:brightness-110 disabled:opacity-60 text-white text-[13px] font-bold flex items-center justify-center gap-2"
-            >
-              {savingBanner && <Loader2 className="w-4 h-4 animate-spin" />}
-              <span>Add Banner Slide</span>
-            </button>
-          </form>
 
-          <div className="space-y-3">
-            {banners.map((b) => (
-              <div
-                key={b.id}
-                className="relative rounded-[12px] overflow-hidden border border-[#5239c4] bg-[#161233]"
-              >
-                <img
-                  src={b.imageUrl}
-                  alt={b.title}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-36 object-cover"
-                />
-                <div className="p-3 flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-[13px] font-semibold text-white">{b.title}</p>
-                    <p className="text-[11.5px] text-[#a59cd2]">{b.subtitle}</p>
+            <div className="grid grid-cols-1 md:grid-cols-[minmax(0,68.5%)_minmax(0,31.5%)] gap-2.5">
+              <div className="relative h-[160px] rounded-[11px] overflow-hidden bg-[#0e0a24] border border-[#623be6]">
+                {previewBanners.main[0] ? (
+                  <img
+                    src={previewBanners.main[0].imageUrl}
+                    alt={previewBanners.main[0].title}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center text-[12px] text-[#9e95d1]">
+                    Sem banner Principal definido
                   </div>
-                  <button
-                    type="button"
-                    disabled={banners.length <= 1}
-                    onClick={async () => {
-                      const res = await onDeleteBanner(b.id);
-                      if (res.error) flashError(`Erro ao apagar banner: ${res.error}`);
-                      else flashNotice('Banner removed.');
-                    }}
-                    className="px-3 py-1.5 rounded-[7px] bg-[#301936] hover:bg-red-600/80 disabled:opacity-40 text-red-100 text-[12px] font-semibold flex items-center gap-1"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Delete
-                  </button>
+                )}
+                <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-[#623be6]/95 text-[10px] font-bold text-white">
+                  Principal Rotativo ({previewBanners.main.length})
+                </span>
+              </div>
+              <div className="grid grid-rows-2 gap-2.5 h-[160px]">
+                <div className="relative rounded-[11px] overflow-hidden bg-[#0e0a24] border border-[#f5a623]/70">
+                  {previewBanners.auxTop ? (
+                    <img
+                      src={previewBanners.auxTop.imageUrl}
+                      alt={previewBanners.auxTop.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-[11px] text-[#9e95d1]">
+                      Aux Superior vazio
+                    </div>
+                  )}
+                  <span className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded bg-black/70 text-[9.5px] font-bold text-[#f5a623]">
+                    Aux Superior (Fixo)
+                  </span>
+                </div>
+                <div className="relative rounded-[11px] overflow-hidden bg-[#0e0a24] border border-[#28c79c]/70">
+                  {previewBanners.auxBottom ? (
+                    <img
+                      src={previewBanners.auxBottom.imageUrl}
+                      alt={previewBanners.auxBottom.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-[11px] text-[#9e95d1]">
+                      Aux Inferior vazio
+                    </div>
+                  )}
+                  <span className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded bg-black/70 text-[9.5px] font-bold text-[#28c79c]">
+                    Aux Inferior (Fixo)
+                  </span>
                 </div>
               </div>
-            ))}
+            </div>
+            {previewBanners.isFilteredFallback && (
+              <p className="text-[11px] text-[#f5a623]">
+                Nenhum banner específico associado a esta seleção — mostrando banners globais como fallback.
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-[410px_1fr] gap-5 items-start">
+            {/* Banner form */}
+            <form
+              onSubmit={handleSaveBanner}
+              className="rounded-[14px] bg-[#161233] border-[1.5px] border-[#4f36c2] p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[15px] font-bold text-white flex items-center gap-2">
+                  <ImageIcon className="w-4 h-4 text-[#f5a623]" />
+                  <span>{editingBannerId ? 'Editar Banner' : 'Adicionar Banner'}</span>
+                </h2>
+                {editingBannerId && (
+                  <button
+                    type="button"
+                    onClick={resetBannerForm}
+                    className="text-[12px] text-[#f5a623] hover:underline"
+                  >
+                    + Novo
+                  </button>
+                )}
+              </div>
+
+              {/* Instant image preview */}
+              {bannerUrl.trim() && (
+                <div className="relative h-28 rounded-[10px] overflow-hidden border border-[#5a42cc] bg-[#0f0b27]">
+                  <img
+                    src={bannerUrl}
+                    alt="Preview do banner"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                  <span className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded bg-black/70 text-[10px] text-white font-semibold">
+                    Prévia da imagem
+                  </span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11.5px] text-[#b9b1e3] mb-1">
+                  Imagem (Upload ou Link URL)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={bannerUrl}
+                    onChange={(e) => setBannerUrl(e.target.value)}
+                    required
+                    placeholder="https://... ou envie uma imagem"
+                    className="flex-1 h-9 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12px] text-white outline-none focus:border-[#f5a623]"
+                  />
+                  <label className="h-9 px-3 rounded-[8px] bg-[#2c225d] hover:bg-[#3a2d7c] border border-[#5a42cc] text-[12px] font-semibold text-white flex items-center gap-1.5 cursor-pointer shrink-0">
+                    {uploadingField === 'banner' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    <span>{uploadingField === 'banner' ? 'Enviando...' : 'Upload'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      disabled={uploadingField !== null}
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) void handleStorageUpload('banners', 'banner', f, setBannerUrl);
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11.5px] text-[#b9b1e3] mb-1.5">
+                  Posição do banner (slot)
+                </label>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {BANNER_SLOT_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setBannerSlot(opt.value)}
+                      className={`h-8 px-3 rounded-[8px] text-[12px] font-semibold border text-left flex items-center justify-between transition-colors ${
+                        bannerSlot === opt.value
+                          ? 'bg-[#623be6] border-[#a58cff] text-white'
+                          : 'bg-[#0f0b27] border-[#3d2e87] text-[#c7bff5] hover:bg-[#1e1747]'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {bannerSlot === opt.value && <Check className="w-3.5 h-3.5" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={bannerTitle}
+                  onChange={(e) => setBannerTitle(e.target.value)}
+                  placeholder="Nome interno (opcional — não aparece na arte)"
+                  className="w-full h-9 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12px] text-white outline-none focus:border-[#f5a623]"
+                />
+                <input
+                  type="text"
+                  value={bannerSubtitle}
+                  onChange={(e) => setBannerSubtitle(e.target.value)}
+                  placeholder="Nota interna (opcional)"
+                  className="w-full h-9 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12px] text-white outline-none focus:border-[#f5a623]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11.5px] text-[#b9b1e3] mb-1">
+                  Ao clicar no banner, abrir:
+                </label>
+                <select
+                  value={bannerCategory}
+                  onChange={(e) => setBannerCategory(e.target.value as CategoryKey)}
+                  className="w-full h-9 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12.5px] text-white outline-none focus:border-[#f5a623]"
+                >
+                  <option value="home">Início</option>
+                  <option value="accounts">Contas</option>
+                  <option value="items">Itens</option>
+                  <option value="topups">Recargas</option>
+                  <option value="coins">Moedas</option>
+                </select>
+              </div>
+
+              {/* Clickable category chips */}
+              <div>
+                <label className="block text-[11.5px] text-[#f5a623] font-semibold mb-1.5">
+                  Onde mostrar — Categorias (vazio = todas as páginas)
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {BANNER_CATEGORY_OPTIONS.map((c) => {
+                    const active = bannerTargetCategories.includes(c.key);
+                    return (
+                      <button
+                        key={c.key}
+                        type="button"
+                        onClick={() => toggleBannerCategoryChip(c.key)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                          active
+                            ? 'bg-[#f5a623] border-[#ffd075] text-[#140f30]'
+                            : 'bg-[#0f0b27] border-[#3d2e87] text-[#c7bff5] hover:border-[#f5a623]/60'
+                        }`}
+                      >
+                        {c.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Clickable game chips */}
+              <div>
+                <label className="block text-[11.5px] text-[#28c79c] font-semibold mb-1.5">
+                  Onde mostrar — Jogos específicos (opcional)
+                </label>
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-1">
+                  {games.map((g) => {
+                    const active = bannerTargetGames.includes(g);
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => toggleBannerGameChip(g)}
+                        className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold border transition-colors ${
+                          active
+                            ? 'bg-[#28c79c] border-[#82f5d6] text-[#0c2921]'
+                            : 'bg-[#0f0b27] border-[#3d2e87] text-[#c7bff5] hover:border-[#28c79c]/60'
+                        }`}
+                      >
+                        {g}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingBanner || uploadingField !== null}
+                className="w-full h-10 rounded-full bg-gradient-to-r from-[#6c44f5] to-[#5630d6] hover:brightness-110 disabled:opacity-60 text-white text-[13px] font-bold flex items-center justify-center gap-2"
+              >
+                {savingBanner && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{editingBannerId ? 'Guardar alterações' : 'Adicionar banner'}</span>
+              </button>
+            </form>
+
+            {/* Existing banners library with quick move & edit */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {banners.map((b) => {
+                const currentSlot = normalizeSlot(b.slot);
+                const targetsCount =
+                  (b.targetCategories?.length || 0) + (b.targetGames?.length || 0);
+                return (
+                  <div
+                    key={b.id}
+                    className="relative rounded-[12px] overflow-hidden border border-[#5239c4] bg-[#161233] flex flex-col"
+                  >
+                    <div className="relative h-32 bg-[#0e0a24]">
+                      <img
+                        src={b.imageUrl}
+                        alt={b.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                      <span
+                        className={`absolute top-2 left-2 px-2 py-0.5 rounded text-[10px] font-bold ${
+                          currentSlot === 'main'
+                            ? 'bg-[#623be6] text-white'
+                            : currentSlot === 'aux_top'
+                              ? 'bg-[#f5a623] text-[#140f30]'
+                              : 'bg-[#28c79c] text-[#0c2921]'
+                        }`}
+                      >
+                        {BANNER_SLOT_OPTIONS.find((o) => o.value === currentSlot)?.short}
+                      </span>
+                    </div>
+
+                    <div className="p-3 flex-1 flex flex-col gap-2">
+                      <div>
+                        <p className="text-[13px] font-semibold text-white truncate">{b.title}</p>
+                        <p className="text-[11px] text-[#a59cd2] truncate">
+                          {targetsCount === 0
+                            ? 'Global (todas as páginas e jogos)'
+                            : [
+                                ...(b.targetCategories || []).map(
+                                  (c) =>
+                                    BANNER_CATEGORY_OPTIONS.find((o) => o.key === c)?.label || c
+                                ),
+                                ...(b.targetGames || []),
+                              ].join(' · ')}
+                        </p>
+                      </div>
+
+                      {/* 1-click slot switcher */}
+                      <div className="grid grid-cols-3 gap-1">
+                        {BANNER_SLOT_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => void handleQuickMoveBannerSlot(b, opt.value)}
+                            className={`h-6 rounded text-[10px] font-semibold border transition-colors ${
+                              currentSlot === opt.value
+                                ? 'bg-[#623be6]/40 border-[#967aff] text-white'
+                                : 'bg-[#0f0b27] border-[#382a7d] text-[#a59cd2] hover:text-white'
+                            }`}
+                          >
+                            {opt.short}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center justify-end gap-1.5 pt-1 mt-auto">
+                        <button
+                          type="button"
+                          onClick={() => loadBannerForEdit(b)}
+                          className="px-2.5 py-1 rounded-[7px] bg-[#2a2060] hover:bg-[#623be6] text-white text-[11.5px] font-semibold flex items-center gap-1"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Editar
+                        </button>
+                        <button
+                          type="button"
+                          disabled={banners.length <= 1}
+                          onClick={async () => {
+                            const res = await onDeleteBanner(b.id);
+                            if (res.error) flashError(`Erro ao apagar banner: ${res.error}`);
+                            else {
+                              if (editingBannerId === b.id) resetBannerForm();
+                              flashNotice('Banner removido.');
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-[7px] bg-[#301936] hover:bg-red-600/80 disabled:opacity-40 text-red-100 text-[11.5px] font-semibold flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Apagar
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
 
-      {/* TAB 3: BRAND & LOGO */}
+      {/* TAB 3: BRAND, X (TWITTER) & DEFAULT DELIVERY LINKS */}
       {tab === 'brand' && (
-        <div className="max-w-xl rounded-[14px] bg-[#161233] border-[1.5px] border-[#4f36c2] p-5 space-y-4">
-          <h2 className="text-[15px] font-bold text-white">Storefront Identity</h2>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSavingBrand(true);
+            try {
+              const res = await onUpdateBrand({
+                siteName: brandSiteName.trim().toUpperCase() || 'OGGAMES',
+                logoUrl: brandLogoUrl.trim() || null,
+                twitterUrl: brandTwitterUrl.trim() || undefined,
+                defaultWhatsappUrl: brandDefaultWa.trim() || undefined,
+                defaultTelegramUrl: brandDefaultTg.trim() || undefined,
+                supportNote: brandSupportNote.trim() || undefined,
+              });
+              if (res.error) flashError(`Erro ao guardar configurações: ${res.error}`);
+              else flashNotice('Marca e redes sociais guardadas!');
+            } finally {
+              setSavingBrand(false);
+            }
+          }}
+          className="max-w-2xl rounded-[14px] bg-[#161233] border-[1.5px] border-[#4f36c2] p-5 space-y-4"
+        >
+          <h2 className="text-[15px] font-bold text-white">Identidade da Loja & Redes Sociais</h2>
           <div>
-            <label className="block text-[12px] text-[#c7bff5] mb-1">Site Name</label>
+            <label className="block text-[12px] text-[#c7bff5] mb-1">Nome da Loja</label>
             <input
               type="text"
-              value={brand.siteName}
-              onChange={(e) => onUpdateBrand({ siteName: e.target.value.toUpperCase() })}
+              value={brandSiteName}
+              onChange={(e) => setBrandSiteName(e.target.value.toUpperCase())}
               className="w-full h-10 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[14px] font-bold text-white outline-none focus:border-[#f5a623]"
             />
           </div>
+
           <div>
             <label className="block text-[12px] text-[#c7bff5] mb-1">
-              Header Logo (URL Link or Upload)
+              Logotipo do Topo (URL ou Upload)
             </label>
             <div className="flex gap-2">
               <input
                 type="text"
-                value={brand.logoUrl || ''}
-                onChange={(e) => onUpdateBrand({ logoUrl: e.target.value || null })}
-                placeholder="Paste logo URL or leave empty for default emblem"
+                value={brandLogoUrl}
+                onChange={(e) => setBrandLogoUrl(e.target.value)}
+                placeholder="Cole um link ou envie a imagem"
                 className="flex-1 h-10 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12.5px] text-white outline-none focus:border-[#f5a623]"
               />
               <label className="h-10 px-3.5 rounded-[8px] bg-[#2c225d] hover:bg-[#3a2d7c] border border-[#5a42cc] text-[12px] font-semibold text-white flex items-center gap-1.5 cursor-pointer shrink-0">
@@ -1132,32 +1772,100 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     e.target.value = '';
                     if (f) {
                       void handleStorageUpload('product-images', 'logo', f, (url) => {
-                        void onUpdateBrand({ logoUrl: url });
+                        setBrandLogoUrl(url);
                       });
                     }
                   }}
                 />
               </label>
             </div>
-            {brand.logoUrl && (
+            {brandLogoUrl && (
               <div className="mt-2 flex items-center gap-3">
                 <img
-                  src={brand.logoUrl}
+                  src={brandLogoUrl}
                   alt="Custom Logo Preview"
                   referrerPolicy="no-referrer"
                   className="w-10 h-10 object-contain rounded bg-[#231954] p-1 border border-[#5a42cc]"
                 />
                 <button
                   type="button"
-                  onClick={() => void onUpdateBrand({ logoUrl: null })}
+                  onClick={() => setBrandLogoUrl('')}
                   className="text-[12px] text-[#f5a623] hover:underline"
                 >
-                  Restore default shield logo
+                  Restaurar emblema padrão
                 </button>
               </div>
             )}
           </div>
-          <div>
+
+          <div className="pt-3 border-t border-[#2f2563] space-y-3">
+            <h3 className="text-[13px] font-bold text-[#f5a623]">
+              Links Sociais e Entrega Pós-Compra Padrão
+            </h3>
+            <div>
+              <label className="block text-[12px] text-[#c7bff5] mb-1">
+                Link do X (Twitter) — botão ao lado de OGGAMES no topo
+              </label>
+              <input
+                type="text"
+                value={brandTwitterUrl}
+                onChange={(e) => setBrandTwitterUrl(e.target.value)}
+                placeholder="https://x.com/sua_conta"
+                className="w-full h-10 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12.5px] text-white outline-none focus:border-[#f5a623]"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[12px] text-[#c7bff5] mb-1">
+                  WhatsApp padrão da loja
+                </label>
+                <input
+                  type="text"
+                  value={brandDefaultWa}
+                  onChange={(e) => setBrandDefaultWa(e.target.value)}
+                  placeholder="https://wa.me/244..."
+                  className="w-full h-10 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12.5px] text-white outline-none focus:border-[#28c79c]"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] text-[#c7bff5] mb-1">
+                  Telegram padrão da loja
+                </label>
+                <input
+                  type="text"
+                  value={brandDefaultTg}
+                  onChange={(e) => setBrandDefaultTg(e.target.value)}
+                  placeholder="https://t.me/seuuser"
+                  className="w-full h-10 px-3 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12.5px] text-white outline-none focus:border-[#229ED9]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[12px] text-[#c7bff5] mb-1">
+                Aviso importante padrão (mostrado abaixo do botão Comprar)
+              </label>
+              <textarea
+                rows={2}
+                value={brandSupportNote}
+                onChange={(e) => setBrandSupportNote(e.target.value)}
+                placeholder="Ex: Após a confirmação do pagamento, escolha WhatsApp ou Telegram para entrega imediata."
+                className="w-full p-2.5 rounded-[8px] bg-[#0f0b27] border border-[#423292] text-[12px] text-white outline-none focus:border-[#f5a623] resize-none"
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={savingBrand || uploadingField !== null}
+            className="w-full h-10 rounded-full bg-gradient-to-r from-[#6c44f5] to-[#5630d6] hover:brightness-110 disabled:opacity-60 text-white text-[13px] font-bold flex items-center justify-center gap-2"
+          >
+            {savingBrand && <Loader2 className="w-4 h-4 animate-spin" />}
+            <span>Guardar Marca & Redes Sociais</span>
+          </button>
+
+          <div className="pt-2 border-t border-[#2f2563]">
             <p className="block text-[12px] text-[#c7bff5] mb-1.5">
               E-mails de Administrador Autorizados (só leitura)
             </p>
@@ -1176,7 +1884,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               Protegidos directamente na base de dados (tabela <code>admin_emails</code> e políticas RLS).
             </p>
           </div>
-        </div>
+        </form>
       )}
 
       {/* TAB 4: SMART REVIEWS & AUTO-SCHEDULE */}

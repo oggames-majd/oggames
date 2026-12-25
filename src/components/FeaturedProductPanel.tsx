@@ -53,7 +53,7 @@ export const FeaturedProductPanel: React.FC<FeaturedProductPanelProps> = ({
       {/* Top large featured artwork with subtle angled bottom chevron cut */}
       <div
         onClick={() => onOpenDetails(product)}
-        className="relative aspect-[4/3.05] w-full overflow-hidden bg-[#f0ac22] cursor-pointer group"
+        className="relative aspect-[16/9.6] w-full overflow-hidden bg-[#f0ac22] cursor-pointer group shrink-0"
         style={{
           clipPath: 'polygon(0 0, 100% 0, 100% 90%, 50% 100%, 0 90%)',
         }}
@@ -78,9 +78,9 @@ export const FeaturedProductPanel: React.FC<FeaturedProductPanelProps> = ({
         )}
 
         {/* Top-left flush ACTIVE NOW tag */}
-        <div className="absolute top-0 left-0 z-10 px-3.5 py-1.5 rounded-br-[12px] bg-[#2a2066]/95 border-b border-r border-[#6347dc] flex items-center gap-2">
-          <span className="text-[10.5px] font-bold uppercase tracking-[0.05em] text-white leading-none">
-            ACTIVE NOW
+        <div className="absolute top-0 left-0 z-10 px-3 py-1 rounded-br-[11px] bg-[#2a2066]/95 border-b border-r border-[#6347dc] flex items-center gap-1.5">
+          <span className="text-[10px] font-bold uppercase tracking-[0.05em] text-white leading-none">
+            DESTAQUE
           </span>
           <span className="w-2 h-2 rounded-full bg-[#38b6ff] shadow-[0_0_8px_#38b6ff]" />
         </div>
@@ -92,8 +92,8 @@ export const FeaturedProductPanel: React.FC<FeaturedProductPanelProps> = ({
             e.stopPropagation();
             onToggleFavorite(product.id);
           }}
-          aria-label={isFavorited ? 'Remove from favorites' : 'Save featured listing'}
-          className={`absolute top-2.5 right-2.5 z-10 w-8 h-8 rounded-full flex items-center justify-center transition-transform duration-150 active:scale-90 shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+          aria-label={isFavorited ? 'Remover dos favoritos' : 'Guardar nos favoritos'}
+          className={`absolute top-2.5 right-2.5 z-10 w-8 h-8 rounded-full flex items-center justify-center transition-transform duration-150 active:scale-90 shadow-md ${
             isFavorited
               ? 'bg-[#e84a7f] text-white'
               : 'bg-[#f5a623] hover:bg-[#ffba3c] text-white'
@@ -102,9 +102,8 @@ export const FeaturedProductPanel: React.FC<FeaturedProductPanelProps> = ({
           <Heart className="w-4 h-4 fill-white" />
         </button>
 
-        {/* Subtle bottom gradient for clean seam */}
         <div
-          className="absolute inset-x-0 bottom-0 h-12 pointer-events-none"
+          className="absolute inset-x-0 bottom-0 h-10 pointer-events-none"
           style={{
             background: 'linear-gradient(to top, rgba(16,12,38,0.55), transparent)',
           }}
@@ -112,27 +111,26 @@ export const FeaturedProductPanel: React.FC<FeaturedProductPanelProps> = ({
       </div>
 
       {/* Centered gold-bordered Game Name pill sitting directly in chevron dip */}
-      <div className="relative z-20 -mt-[19px] flex justify-center px-3">
+      <div className="relative z-20 -mt-[17px] flex justify-center px-3">
         <button
           type="button"
           onClick={() => onOpenDetails(product)}
-          className="px-5 py-[5px] rounded-full bg-[#151130] border-2 border-[#f5a623] text-white text-[12.5px] font-bold tracking-[0.06em] uppercase flex items-center gap-1.5 shadow-[0_4px_18px_rgba(245,166,35,0.3)] hover:brightness-110 transition-all"
+          className="px-4 py-[4px] rounded-full bg-[#151130] border-2 border-[#f5a623] text-white text-[11.5px] font-bold tracking-[0.06em] uppercase flex items-center gap-1.5 shadow-[0_4px_18px_rgba(245,166,35,0.3)] hover:brightness-110 transition-all"
         >
           <span>{product.game}</span>
           <BadgeCheck className="w-3.5 h-3.5 text-[#28c79c] shrink-0" />
         </button>
       </div>
 
-      {/* Body content */}
-      <div className="px-4 pt-3 pb-4 flex flex-col">
-        {/* Seller status + conditional stars OR Account price */}
+      {/* Compact capped body content so panel stays nicely aligned */}
+      <div className="px-4 pt-2.5 pb-3.5 flex flex-col">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <p className="text-[13.5px] font-semibold text-[#f5a623] leading-snug">
+            <p className="text-[13px] font-semibold text-[#f5a623] leading-snug">
               {product.sellerName}
             </p>
-            <p className="text-[12px] font-semibold text-[#28c79c] flex items-center gap-1.5 mt-0.5 leading-snug">
-              <span>Approved</span>
+            <p className="text-[11.5px] font-semibold text-[#28c79c] flex items-center gap-1.5 mt-0.5 leading-snug">
+              <span>Aprovado</span>
               <span className="w-2 h-2 rounded-full bg-[#28c79c]" />
             </p>
           </div>
@@ -141,12 +139,12 @@ export const FeaturedProductPanel: React.FC<FeaturedProductPanelProps> = ({
             {showStars ? (
               <div
                 className="flex items-center gap-0.5 mb-0.5"
-                aria-label={`${product.rating} out of 5 stars`}
+                aria-label={`${product.rating} de 5 estrelas`}
               >
                 {[1, 2, 3, 4, 5].map((star) => (
                   <Star
                     key={star}
-                    className={`w-3.5 h-3.5 ${
+                    className={`w-3 h-3 ${
                       star <= product.rating
                         ? 'text-[#f5a623] fill-[#f5a623]'
                         : 'text-[#392d73]'
@@ -156,14 +154,12 @@ export const FeaturedProductPanel: React.FC<FeaturedProductPanelProps> = ({
               </div>
             ) : (
               <span className="text-[15px] font-bold text-white tabular-nums leading-tight">
-                {product.price} {product.currency}
+                {product.price} USD
               </span>
             )}
-            <div className="flex items-center gap-2 text-[11.5px] font-semibold">
+            <div className="flex items-center gap-2 text-[11px] font-semibold">
               {showStars && (
-                <span className="text-white tabular-nums">
-                  {product.price} {product.currency}
-                </span>
+                <span className="text-white tabular-nums">{product.price} USD</span>
               )}
               <span className="text-[#8a7ce0] flex items-center gap-0.5 tabular-nums">
                 <span>{product.likes + (isFavorited ? 1 : 0)}</span>
@@ -173,20 +169,19 @@ export const FeaturedProductPanel: React.FC<FeaturedProductPanelProps> = ({
           </div>
         </div>
 
-        {/* Gold-tipped divider */}
-        <div className="my-3 flex items-center gap-1.5">
+        <div className="my-2.5 flex items-center gap-1.5">
           <span className="w-3 h-[2px] rounded-full bg-[#f5a623]" />
           <span className="flex-1 h-px bg-[#2f2563]" />
           <span className="w-3 h-[2px] rounded-full bg-[#f5a623]" />
         </div>
 
-        {/* Dynamic horizontal colored feature bars (count & values controlled by ADM) */}
-        <div className="space-y-2.5">
-          {product.featuredBarItems.map((item, idx) => (
+        {/* Cap to max 3 highlight bars so spotlight never stretches past its limit */}
+        <div className="space-y-2">
+          {product.featuredBarItems.slice(0, 3).map((item, idx) => (
             <div
               key={`${product.id}-${item.label}-${idx}`}
               style={{ animationDelay: `${idx * 45}ms` }}
-              className={`animate-bar-in h-[36px] px-4 rounded-full flex items-center justify-between text-[13px] font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] ${
+              className={`animate-bar-in h-[31px] px-3.5 rounded-full flex items-center justify-between text-[12px] font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] ${
                 BAR_STYLES[item.tone]
               }`}
             >
@@ -196,46 +191,21 @@ export const FeaturedProductPanel: React.FC<FeaturedProductPanelProps> = ({
           ))}
         </div>
 
-        {/* Gold-tipped divider */}
-        <div className="my-3.5 flex items-center gap-1.5">
-          <span className="w-3 h-[2px] rounded-full bg-[#f5a623]" />
-          <span className="flex-1 h-px bg-[#2f2563]" />
-          <span className="w-3 h-[2px] rounded-full bg-[#f5a623]" />
+        <div className="mt-2.5 flex items-center justify-between gap-2 text-[11.5px]">
+          <span className="text-[#b6afde]">Resposta média:</span>
+          <span className="font-bold text-[#f5a623] tabular-nums">{product.responseTime}</span>
         </div>
 
-        {/* Average Response Time */}
-        <div>
-          <h3 className="text-[13px] font-bold text-white flex items-center gap-1">
-            <span>Average Response Time</span>
-            <span aria-hidden="true" className="text-[#f5a623]">
-              »
-            </span>
-          </h3>
-          <p className="text-[12.5px] font-bold text-[#f5a623] mt-0.5 tabular-nums">
-            {product.responseTime}
-          </p>
-        </div>
+        <p className="text-[11.5px] text-[#afa8d8] leading-[1.45] mt-1.5 line-clamp-2">
+          {product.description}
+        </p>
 
-        {/* Description */}
-        <div className="mt-3.5">
-          <h3 className="text-[13px] font-bold text-white flex items-center gap-1">
-            <span>Description</span>
-            <span aria-hidden="true" className="text-[#f5a623]">
-              »
-            </span>
-          </h3>
-          <p className="text-[12.5px] text-[#afa8d8] leading-[1.52] mt-1">
-            {product.description}
-          </p>
-        </div>
-
-        {/* Subtle interactive button to open full details / simulate purchase */}
         <button
           type="button"
           onClick={() => onOpenDetails(product)}
-          className="mt-4 w-full h-[32px] rounded-full bg-[#241c56] hover:bg-[#623be6] border border-[#5239c4] text-[12px] font-semibold text-white transition-all"
+          className="mt-3 w-full h-[34px] rounded-full bg-gradient-to-r from-[#f39b08] to-[#f9b92f] hover:brightness-105 text-[#140f30] text-[12.5px] font-extrabold transition-all shadow-[0_6px_18px_rgba(245,166,35,0.28)]"
         >
-          View Listing Details
+          Ver produto e comprar
         </button>
       </div>
     </aside>

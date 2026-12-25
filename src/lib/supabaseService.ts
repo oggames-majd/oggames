@@ -38,6 +38,11 @@ interface ProductRow {
   active_now: boolean;
   is_game_spotlight: boolean;
   is_home_spotlight: boolean;
+  whatsapp_url?: string | null;
+  telegram_url?: string | null;
+  warranty_label?: string | null;
+  important_note?: string | null;
+  is_sold?: boolean | null;
 }
 
 interface ReviewRow {
@@ -61,6 +66,9 @@ interface BannerRow {
   image_position: string | null;
   overlay_gradient: string | null;
   target_category: CategoryKey | null;
+  slot?: BannerSlide['slot'] | null;
+  target_categories?: CategoryKey[] | null;
+  target_games?: string[] | null;
 }
 
 interface OrderRow {
@@ -125,9 +133,10 @@ function mapProductFromRow(row: ProductRow, reviews: ProductReview[]): Marketpla
     imageFilter: row.image_filter || undefined,
     sellerName: row.seller_name,
     approved: row.approved,
-    showRating: !isAccount && row.show_rating,
+    // Strictly accounts cannot have ratings/comments; every other category allows them!
+    showRating: !isAccount,
     allowRandomReviews: !isAccount && row.allow_random_reviews,
-    rating: isAccount ? 0 : row.rating,
+    rating: isAccount ? 0 : row.rating || 5,
     likes: row.likes,
     summaryLine: row.summary_line,
     responseTime: row.response_time,
@@ -137,10 +146,18 @@ function mapProductFromRow(row: ProductRow, reviews: ProductReview[]): Marketpla
     activeNow: row.active_now,
     isGameSpotlight: row.is_game_spotlight,
     isHomeSpotlight: row.is_home_spotlight,
+    whatsappUrl: row.whatsapp_url || undefined,
+    telegramUrl: row.telegram_url || undefined,
+    warrantyLabel: row.warranty_label || undefined,
+    importantNote: row.important_note || undefined,
+    isSold: Boolean(row.is_sold),
   };
 }
 
-function mapProductToRow(p: MarketplaceProduct): ProductRow {
+function mapProductToBaseRow(p: MarketplaceProduct): Omit<
+  ProductRow,
+  'whatsapp_url' | 'telegram_url' | 'warranty_label' | 'important_note' | 'is_sold'
+> {
   const isAccount = p.category === 'accounts';
   return {
     id: p.id,
@@ -167,6 +184,28 @@ function mapProductToRow(p: MarketplaceProduct): ProductRow {
     is_game_spotlight: Boolean(p.isGameSpotlight),
     is_home_spotlight: Boolean(p.isHomeSpotlight),
   };
+}
+
+function mapProductToRow(p: MarketplaceProduct): ProductRow {
+  return {
+    ...mapProductToBaseRow(p),
+    whatsapp_url: p.whatsappUrl?.trim() || '',
+    telegram_url: p.telegramUrl?.trim() || '',
+    warranty_label: p.warrantyLabel?.trim() || 'Garantia verificada',
+    important_note: p.importantNote?.trim() || '',
+    is_sold: Boolean(p.isSold),
+  };
+}
+
+function isMissingColumnError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const msg = (err.message || '').toLowerCase();
+  return (
+    err.code === '42703' ||
+    err.code === 'PGRST204' ||
+    msg.includes('column') && msg.includes('does not exist') ||
+    msg.includes('could not find the')
+  );
 }
 
 function mapOrderFromRow(row: OrderRow): MarketplaceOrder {
@@ -315,7 +354,7 @@ export async function fetchSupabaseStoreData(): Promise<{
       supabase.from('reviews').select('*').order('created_at', { ascending: false }),
       supabase.from('banners').select('*').order('sort_order', { ascending: true }),
       supabase.from('games').select('name').order('name', { ascending: true }),
-      supabase.from('brand_settings').select('id, site_name, logo_url, admin_email').eq('id', 1).maybeSingle(),
+      supabase.from('brand_settings').select('*').eq('id', 1).maybeSingle(),
     ]);
 
     const rawReviews: ReviewRow[] = !reviewsRes.error && reviewsRes.data ? reviewsRes.data : [];
@@ -359,6 +398,9 @@ export async function fetchSupabaseStoreData(): Promise<{
             imagePosition: b.image_position || 'center',
             overlayGradient: b.overlay_gradient || undefined,
             targetCategory: b.target_category || undefined,
+            slot: b.slot || undefined,
+            targetCategories: Array.isArray(b.target_categories) ? b.target_categories : [],
+            targetGames: Array.isArray(b.target_games) ? b.target_games : [],
           }))
         : null;
 
@@ -367,12 +409,28 @@ export async function fetchSupabaseStoreData(): Promise<{
         ? gamesRes.data.map((g: { name: string }) => g.name)
         : null;
 
+    const brandRow = brandRes.data as
+      | {
+          site_name: string;
+          logo_url: string | null;
+          admin_email: string;
+          twitter_url?: string | null;
+          default_whatsapp_url?: string | null;
+          default_telegram_url?: string | null;
+          support_note?: string | null;
+        }
+      | null;
+
     const brand =
-      !brandRes.error && brandRes.data
+      !brandRes.error && brandRow
         ? {
-            siteName: brandRes.data.site_name,
-            logoUrl: brandRes.data.logo_url,
-            adminEmail: brandRes.data.admin_email,
+            siteName: brandRow.site_name,
+            logoUrl: brandRow.logo_url,
+            adminEmail: brandRow.admin_email,
+            twitterUrl: brandRow.twitter_url || undefined,
+            defaultWhatsappUrl: brandRow.default_whatsapp_url || undefined,
+            defaultTelegramUrl: brandRow.default_telegram_url || undefined,
+            supportNote: brandRow.support_note || undefined,
           }
         : null;
 
@@ -399,7 +457,11 @@ export async function dbUpsertProduct(
   product: MarketplaceProduct
 ): Promise<{ error: string | null }> {
   if (!supabase) return { error: null };
-  const { error } = await supabase.from('products').upsert(mapProductToRow(product));
+  let { error } = await supabase.from('products').upsert(mapProductToRow(product));
+  if (isMissingColumnError(error)) {
+    const fallback = await supabase.from('products').upsert(mapProductToBaseRow(product));
+    error = fallback.error;
+  }
   if (error) console.error('Supabase upsert product error:', error.message);
   return { error: error ? error.message : null };
 }
@@ -429,7 +491,7 @@ export async function dbInsertBanner(
   sortOrder = 0
 ): Promise<{ error: string | null }> {
   if (!supabase) return { error: null };
-  const { error } = await supabase.from('banners').upsert({
+  const basePayload = {
     id: banner.id,
     title: banner.title,
     subtitle: banner.subtitle,
@@ -438,7 +500,17 @@ export async function dbInsertBanner(
     overlay_gradient: banner.overlayGradient || null,
     target_category: banner.targetCategory || 'accounts',
     sort_order: sortOrder,
+  };
+  let { error } = await supabase.from('banners').upsert({
+    ...basePayload,
+    slot: banner.slot || 'main',
+    target_categories: banner.targetCategories || [],
+    target_games: banner.targetGames || [],
   });
+  if (isMissingColumnError(error)) {
+    const fallback = await supabase.from('banners').upsert(basePayload);
+    error = fallback.error;
+  }
   if (error) console.error('Supabase insert banner error:', error.message);
   return { error: error ? error.message : null };
 }
@@ -452,14 +524,25 @@ export async function dbDeleteBanner(id: string): Promise<{ error: string | null
 
 export async function dbUpdateBrand(brand: BrandSettings): Promise<{ error: string | null }> {
   if (!supabase) return { error: null };
-  const { error } = await supabase
+  const basePayload = {
+    site_name: brand.siteName,
+    logo_url: brand.logoUrl,
+    updated_at: new Date().toISOString(),
+  };
+  let { error } = await supabase
     .from('brand_settings')
     .update({
-      site_name: brand.siteName,
-      logo_url: brand.logoUrl,
-      updated_at: new Date().toISOString(),
+      ...basePayload,
+      twitter_url: brand.twitterUrl?.trim() || '',
+      default_whatsapp_url: brand.defaultWhatsappUrl?.trim() || '',
+      default_telegram_url: brand.defaultTelegramUrl?.trim() || '',
+      support_note: brand.supportNote?.trim() || '',
     })
     .eq('id', 1);
+  if (isMissingColumnError(error)) {
+    const fallback = await supabase.from('brand_settings').update(basePayload).eq('id', 1);
+    error = fallback.error;
+  }
   if (error) console.error('Supabase update brand error:', error.message);
   return { error: error ? error.message : null };
 }

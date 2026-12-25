@@ -6,6 +6,7 @@ import {
   Heart,
   Loader2,
   LogOut,
+  MessageCircle,
   Package,
   Shield,
   ShoppingBag,
@@ -25,6 +26,7 @@ interface ProfileModalProps {
   onUpdateProfile: (next: { displayName?: string; avatarUrl?: string | null }) => Promise<{ error: string | null }>;
   onUploadAvatar: (file: File) => Promise<{ url: string | null; error: string | null }>;
   onOpenAdmin: () => void;
+  onOpenDeliveryLinks?: (order: MarketplaceOrder) => void;
   onSignOut: () => void;
 }
 
@@ -66,6 +68,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onUpdateProfile,
   onUploadAvatar,
   onOpenAdmin,
+  onOpenDeliveryLinks,
   onSignOut,
 }) => {
   const [nameInput, setNameInput] = useState(profile.name);
@@ -291,30 +294,48 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
                 {orders.map((order) => {
                   const meta = ORDER_STATUS_META[order.status] || ORDER_STATUS_META.pending;
+                  const canContact =
+                    Boolean(onOpenDeliveryLinks) &&
+                    (order.status === 'paid' || order.status === 'delivered');
                   return (
                     <div
                       key={order.id}
-                      className="p-2.5 rounded-[9px] bg-[#100c29] border border-[#32266b] flex items-center justify-between gap-2"
+                      className="p-2.5 rounded-[9px] bg-[#100c29] border border-[#32266b] space-y-2"
                     >
-                      <div className="min-w-0">
-                        <p className="text-[12px] font-semibold text-white truncate">
-                          {order.orderNumber}
-                        </p>
-                        <p className="text-[11px] text-[#9b93cc] tabular-nums">
-                          {new Date(order.createdAt).toLocaleDateString('pt-PT')} ·{' '}
-                          {order.items.length} {order.items.length === 1 ? 'item' : 'itens'}
-                        </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[12px] font-semibold text-white truncate">
+                            {order.orderNumber}
+                          </p>
+                          <p className="text-[11px] text-[#9b93cc] tabular-nums">
+                            {new Date(order.createdAt).toLocaleDateString('pt-PT')} ·{' '}
+                            {order.items.length} {order.items.length === 1 ? 'item' : 'itens'}
+                          </p>
+                        </div>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span
+                            className={`text-[10.5px] font-semibold px-2 py-0.5 rounded-full border ${meta.className}`}
+                          >
+                            {meta.label}
+                          </span>
+                          <span className="text-[11.5px] font-bold text-white tabular-nums">
+                            {order.totalAmount} {order.currency}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex flex-col items-end gap-1 shrink-0">
-                        <span
-                          className={`text-[10.5px] font-semibold px-2 py-0.5 rounded-full border ${meta.className}`}
+                      {canContact && onOpenDeliveryLinks && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenDeliveryLinks(order);
+                          }}
+                          className="w-full h-7 rounded-[7px] bg-[#1faf57]/20 hover:bg-[#1faf57]/35 border border-[#28c79c]/45 text-[#7ef7d2] text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
                         >
-                          {meta.label}
-                        </span>
-                        <span className="text-[11.5px] font-bold text-white tabular-nums">
-                          {order.totalAmount} {order.currency}
-                        </span>
-                      </div>
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Receber por WhatsApp / Telegram</span>
+                        </button>
+                      )}
                     </div>
                   );
                 })}
